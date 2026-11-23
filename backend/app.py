@@ -1,1 +1,706 @@
-print("Hello, World!")
+# -*- coding: utf-8 -*-
+"""
+app.py —— 电影预约平台·后端服务（Flask）
+================================================
+整个后端就是一个 Flask 应用，对外提供 HTTP 接口（REST 风格），
+前端页面通过 fetch 调用这些接口完成登录、浏览、预约、评分、看统计、拿推荐。
+
+接口总览（前缀统一为 /api）：
+  认证模块  POST /auth/register        注册
+            POST /auth/login           登录（返回 token）
+            GET  /auth/me              查当前登录用户
+  电影模块  GET  /movies               电影列表（搜索/筛选/排序/分页）
+            GET  /movies/<id>          电影详情（含评分列表）
+            POST /movies               新增电影        （管理员）
+            PUT  /movies/<id>          修改电影        （管理员）
+            DELETE /movies/<id>        删除电影        （管理员）
+            GET  /meta/genres          所有类型（给筛选下拉框用）
+  预约模块  POST /reservations         创建预约
+            GET  /reservations/my      我的预约
+            PUT  /reservations/<id>/cancel    取消预约
+            PUT  /reservations/<id>/complete  标记已完成（模拟观影结束）
+  评分模块  POST /ratings              打分/修改评分（一人一片一条，重复提交=修改）
+  统计模块  GET  /stats/overview       总览指标
+            GET  /stats/hot            热度榜（预约量+评分加权）
+            GET  /stats/genre          类型分布
+            GET  /stats/trend          近 N 天预约趋势
+            GET  /stats/users          用户活跃榜（管理员）
+  推荐模块  GET  /recommend            个性化推荐（需登录）
+
+启动方式：
+    python app.py            # 监听 http://127.0.0.1:5000
+接口自测：
+    浏览器打开 http://127.0.0.1:5000/docs 说明页 / 用 curl 调接口
+"""
+
+# ============================================================
+# 【区域一】导入依赖与全局配置
+# ============================================================
+import base64
+import functools
+import hashlib
+import re
+from datetime import date, datetime
+from decimal import Decimal
+
+import pymysql
+import pymysql.cursors
+from flask import Flask, g, jsonify, request
+from flask.json.provider import DefaultJSONProvider
+from flask_cors import CORS  # 跨域支持：前端(5173端口)和后端(5000端口)不同源，必须放行
+
+from db import DB_NAME, get_conn, hash_password
+
+app = Flask(__name__)
+
+# 允许所有来源跨域访问（课程项目从简；生产环境应限制为前端域名）
+CORS(app, supports_credentials=True)
+
+# 密码摘要的盐值必须与 db.py 中一致
+import db as _db
+PWD_SALT = _db.PWD_SALT
+
+# token 签名密钥：用来验证 token 没有被伪造（课程项目写死；生产环境放环境变量）
+TOKEN_SECRET = "movie-app-token-secret-2024"
+
+# ============================================================
+# 【区域二】JSON 序列化配置
+# ============================================================
+# MySQL 查出来的日期是 datetime/date 对象、金额是 Decimal 对象，
+# Flask 默认不会把它们转成 JSON，这里统一定制转换规则：
+#   datetime -> "2024-06-01 18:30"   date -> "2024-06-01"   Decimal -> float
+class AppJSONProvider(DefaultJSONProvider):
+    ensure_ascii = False  # 中文直接输出，而不是转成 \uXXXX
+
+    @staticmethod
+    def default(obj):
+        if isinstance(obj, datetime):
+            return obj.strftime("%Y-%m-%d %H:%M")
+        if isinstance(obj, date):
+            return obj.strftime("%Y-%m-%d")
+        if isinstance(obj, Decimal):
+            return float(obj)
+        raise TypeError(f"无法序列化的类型: {type(obj)}")
+
+
+app.json = AppJSONProvider(app)
+
+
+# ============================================================
+# 【区域三】数据库访问小工具
+# ============================================================
+def _row_clean(row):
+    """
+    行数据清洗：把 MySQL 返回的 Decimal 统一转成 float。
+    原因：DECIMAL 类型的字段（如票价、均分）不能直接与 int/float 运算，
+          统一在查询出口处转换，后面所有接口的数学计算就都不用操心了。
+    """
+    for k, v in row.items():
+        if isinstance(v, Decimal):
+            row[k] = float(v)
+    return row
+
+
+def query(sql, args=None, one=False):
+    """执行 SELECT：返回字典列表；one=True 时只返回第一条（没有则 None）。"""
+    conn = get_conn()
+    try:
+        # DictCursor 让每行结果直接是 {列名: 值} 的字典，免去手动转字典
+        with conn.cursor(pymysql.cursors.DictCursor) as cur:
+            cur.execute(sql, args or ())
+            rows = [_row_clean(r) for r in cur.fetchall()]
+    finally:
+        conn.close()
+    return (rows[0] if rows else None) if one else rows
+
+
+def execute(sql, args=None):
+    """执行 INSERT/UPDATE/DELETE：返回受影响的行数与自增主键。"""
+    conn = get_conn()
+    try:
+        with conn.cursor() as cur:
+            cur.execute(sql, args or ())
+            affected, last_id = cur.rowcount, cur.lastrowid
+        conn.commit()  # 非查询语句必须 commit 才会真正落库
+        return affected, last_id
+    finally:
+        conn.close()
+
+
+def ok(data=None, message="ok"):
+    """统一成功响应格式：{code:0, message, data}。前端只看 code 是否为 0。"""
+    return jsonify({"code": 0, "message": message, "data": data})
+
+
+def fail(message, status=400):
+    """统一失败响应：HTTP 状态码 + {code:非0, message}。"""
+    return jsonify({"code": status, "message": message, "data": None}), status
+
+
+# ============================================================
+# 【区域四】登录认证（简化版 token 方案）
+# ============================================================
+# 设计思路（课程级实现，不引入 JWT 库）：
+#   token = base64("用户ID|用户名") + "." + sha256(载荷+密钥) 前 16 位
+#   服务端收到 token 后重新算一遍签名比对，对得上就认为合法。
+#   想伪造 token 必须知道 TOKEN_SECRET，所以攻击者无法冒充别人。
+#   生产环境建议换成标准 JWT（pyjwt），思路完全相同。
+
+def make_token(user_id: int, username: str) -> str:
+    """登录成功后签发 token。"""
+    payload = f"{user_id}|{username}"
+    b64 = base64.urlsafe_b64encode(payload.encode("utf-8")).decode()  # 载荷可逆编码
+    sig = hashlib.sha256((payload + TOKEN_SECRET).encode()).hexdigest()[:16]  # 签名防篡改
+    return f"{b64}.{sig}"
+
+
+def parse_token(token: str):
+    """校验 token，合法则返回 {'id':..,'username':..}，否则 None。"""
+    try:
+        b64, sig = token.split(".")
+        payload = base64.urlsafe_b64decode(b64).decode("utf-8")
+        expect = hashlib.sha256((payload + TOKEN_SECRET).encode()).hexdigest()[:16]
+        if sig != expect:  # 签名对不上 → 被篡改
+            return None
+        user_id, username = payload.split("|")
+        return {"id": int(user_id), "username": username}
+    except Exception:
+        return None
+
+
+def current_user():
+    """
+    从请求头 Authorization: Bearer <token> 里解析出当前用户。
+    返回完整用户信息（含角色）；未登录或 token 无效返回 None。
+    """
+    auth = request.headers.get("Authorization", "")
+    if not auth.startswith("Bearer "):
+        return None
+    identity = parse_token(auth[7:])
+    if not identity:
+        return None
+    return query("SELECT id, username, nickname, role FROM `user` WHERE id=%s",
+                 (identity["id"],), one=True)
+
+
+def require_auth(fn):
+    """登录保护装饰器：没登录直接返回 401，登录了就把用户挂到 g.user 上。"""
+    @functools.wraps(fn)
+    def wrapper(*args, **kwargs):
+        user = current_user()
+        if not user:
+            return fail("未登录或登录已过期", 401)
+        g.user = user
+        return fn(*args, **kwargs)
+    return wrapper
+
+
+def require_admin(fn):
+    """管理员保护装饰器：先走登录校验，再校验角色必须是 admin。"""
+    @require_auth
+    @functools.wraps(fn)
+    def wrapper(*args, **kwargs):
+        if g.user["role"] != "admin":
+            return fail("需要管理员权限", 403)
+        return fn(*args, **kwargs)
+    return wrapper
+
+
+# ============================================================
+# 【区域五】认证接口
+# ============================================================
+@app.post("/api/auth/register")
+def register():
+    """注册：校验用户名格式 → 查重 → 存入用户表（密码只存摘要）。"""
+    body = request.get_json(silent=True) or {}
+    username = (body.get("username") or "").strip()
+    password = body.get("password") or ""
+    nickname = (body.get("nickname") or username).strip()
+
+    # ---- 参数校验：后端永远不能相信前端传来的数据 ----
+    if not re.fullmatch(r"[A-Za-z0-9_]{3,20}", username):
+        return fail("用户名需为 3~20 位字母/数字/下划线")
+    if len(password) < 6:
+        return fail("密码至少 6 位")
+    if query("SELECT id FROM `user` WHERE username=%s", (username,), one=True):
+        return fail("用户名已被注册")
+
+    _, new_id = execute(
+        "INSERT INTO `user` (username, password_hash, nickname) VALUES (%s,%s,%s)",
+        (username, hash_password(password), nickname),
+    )
+    # 注册成功即视为登录成功，直接发 token，前端少跳一次登录页
+    user = {"id": new_id, "username": username, "nickname": nickname, "role": "user"}
+    return ok({"token": make_token(new_id, username), "user": user}, "注册成功")
+
+
+@app.post("/api/auth/login")
+def login():
+    """登录：按用户名查摘要 → 比对 → 发 token。"""
+    body = request.get_json(silent=True) or {}
+    username = (body.get("username") or "").strip()
+    password = body.get("password") or ""
+
+    row = query("SELECT * FROM `user` WHERE username=%s", (username,), one=True)
+    # 三个条件都过才算登录成功：用户存在 + 摘要一致
+    if not row or row["password_hash"] != hash_password(password):
+        return fail("用户名或密码错误")
+
+    user = {"id": row["id"], "username": row["username"],
+            "nickname": row["nickname"], "role": row["role"]}
+    return ok({"token": make_token(row["id"], row["username"]), "user": user}, "登录成功")
+
+
+@app.get("/api/auth/me")
+@require_auth
+def me():
+    """前端刷新页面时用它恢复登录状态。"""
+    return ok(g.user)
+
+
+# ============================================================
+# 【区域六】电影接口（含管理员增删改）
+# ============================================================
+# 热度分公式（0~100，写在这便于前后端口径统一）：
+#   hot_score = 预约量 / 全站最高预约量 × 60  +  平均评分 / 10 × 40
+#             （预约热度占 60%，口碑占 40%）
+def hot_score_sql():
+    """返回一段可复用的 SQL 表达式，给列表/详情/榜单统一计算热度分。"""
+    max_res = query("SELECT GREATEST(MAX(res_count),1) AS m FROM v_movie_stats", one=True)["m"]
+    return f"ROUND(res_count / {max_res} * 60 + avg_score / 10 * 40, 1)"
+
+
+@app.get("/api/movies")
+def movies_list():
+    """
+    电影列表：支持 关键词搜索 / 类型筛选 / 四种排序 / 分页。
+    数据直接查统计视图 v_movie_stats —— 每部电影自带预约量、平均分、票房，
+    一条 SQL 就把列表卡片需要的所有信息查齐。
+    """
+    search = (request.args.get("search") or "").strip()
+    genre = (request.args.get("genre") or "").strip()
+    sort = request.args.get("sort") or "hot"
+    page = max(1, int(request.args.get("page", 1)))
+    page_size = min(24, max(1, int(request.args.get("page_size", 12))))
+
+    # ---- 动态拼接 WHERE：参数化占位符，绝不字符串拼值（防 SQL 注入）----
+    where = ["1=1"]
+    args = []
+    if search:
+        where.append("(title LIKE %s OR director LIKE %s)")
+        args += [f"%{search}%", f"%{search}%"]
+    if genre and genre != "全部":
+        where.append("genre = %s")
+        args.append(genre)
+    where_sql = " AND ".join(where)
+
+    # ---- 动态选择排序字段（白名单映射，同样防注入）----
+    hs = hot_score_sql()
+    order_map = {
+        "hot":    f"{hs} DESC",                    # 综合热度从高到低
+        "score":  "avg_score DESC, rating_count DESC",  # 评分最高
+        "newest": "release_date DESC",             # 最近上映
+        "price":  "price ASC",                     # 票价最低
+    }
+    order_sql = order_map.get(sort, order_map["hot"])
+
+    # ---- 总数（给前端分页器）+ 当前页数据（LIMIT/OFFSET 分页）----
+    total = query(f"SELECT COUNT(*) AS c FROM v_movie_stats WHERE {where_sql}",
+                  args, one=True)["c"]
+    sql = (f"SELECT id, title, genre, duration, release_date, price, director,"
+           f" description, poster_color, res_count, avg_score, rating_count, revenue,"
+           f" {hs} AS hot_score "
+           f"FROM v_movie_stats WHERE {where_sql} ORDER BY {order_sql} "
+           f"LIMIT %s OFFSET %s")
+    items = query(sql, args + [page_size, (page - 1) * page_size])
+    return ok({"total": total, "page": page, "page_size": page_size, "items": items})
+
+
+@app.get("/api/movies/<int:mid>")
+def movie_detail(mid):
+    """电影详情：视图查基本信息 + 子查询查评分列表（带用户昵称）。"""
+    movie = query(f"SELECT id, title, genre, duration, release_date, price, director,"
+                  f" description, poster_color, res_count, avg_score, rating_count,"
+                  f" revenue, {hot_score_sql()} AS hot_score "
+                  f"FROM v_movie_stats WHERE id=%s", (mid,), one=True)
+    if not movie:
+        return fail("电影不存在", 404)
+
+    ratings = query(
+        """SELECT rt.id, rt.score, rt.comment, rt.created_at,
+                  u.nickname, u.username
+           FROM rating rt JOIN `user` u ON u.id = rt.user_id
+           WHERE rt.movie_id = %s ORDER BY rt.created_at DESC LIMIT 50""", (mid,))
+    movie["ratings"] = ratings
+    return ok(movie)
+
+
+@app.get("/api/meta/genres")
+def meta_genres():
+    """给前端筛选栏的类型下拉框：SELECT DISTINCT 后排序。"""
+    rows = query("SELECT DISTINCT genre FROM movie ORDER BY genre")
+    return ok(["全部"] + [r["genre"] for r in rows])
+
+
+# -------- 管理员：电影增删改 --------
+@app.post("/api/movies")
+@require_admin
+def movie_create():
+    """新增电影：校验必填项后 INSERT。release_date 允许为空（未定档）。"""
+    body = request.get_json(silent=True) or {}
+    title = (body.get("title") or "").strip()
+    genre = (body.get("genre") or "").strip()
+    if not title or not genre:
+        return fail("片名和类型为必填项")
+    try:
+        price = round(float(body.get("price") or 0), 2)
+        duration = int(body.get("duration") or 120)
+        assert 0 <= price <= 999 and 30 <= duration <= 300
+    except (ValueError, AssertionError):
+        return fail("票价/片长格式不正确")
+
+    release = body.get("release_date") or None  # 空字符串统一为 NULL
+    _, new_id = execute(
+        """INSERT INTO movie (title, genre, duration, release_date, price,
+             director, description, poster_color)
+           VALUES (%s,%s,%s,%s,%s,%s,%s,%s)""",
+        (title, genre, duration, release, price,
+         (body.get("director") or "").strip(), (body.get("description") or "").strip(),
+         body.get("poster_color") or "#312e81"))
+    return ok({"id": new_id}, "新增成功")
+
+
+@app.put("/api/movies/<int:mid>")
+@require_admin
+def movie_update(mid):
+    """修改电影：UPDATE 指定字段，先确认电影存在。"""
+    if not query("SELECT id FROM movie WHERE id=%s", (mid,), one=True):
+        return fail("电影不存在", 404)
+    body = request.get_json(silent=True) or {}
+    try:
+        price = round(float(body.get("price") or 0), 2)
+        duration = int(body.get("duration") or 120)
+        assert 0 <= price <= 999 and 30 <= duration <= 300
+    except (ValueError, AssertionError):
+        return fail("票价/片长格式不正确")
+    execute(
+        """UPDATE movie SET title=%s, genre=%s, duration=%s, release_date=%s,
+             price=%s, director=%s, description=%s, poster_color=%s WHERE id=%s""",
+        ((body.get("title") or "").strip(), (body.get("genre") or "").strip(),
+         duration, body.get("release_date") or None, price,
+         (body.get("director") or "").strip(), (body.get("description") or "").strip(),
+         body.get("poster_color") or "#312e81", mid))
+    return ok(message="修改成功")
+
+
+@app.delete("/api/movies/<int:mid>")
+@require_admin
+def movie_delete(mid):
+    """删除电影：外键 ON DELETE CASCADE 会连带删掉它的预约和评分记录。"""
+    affected, _ = execute("DELETE FROM movie WHERE id=%s", (mid,))
+    if not affected:
+        return fail("电影不存在", 404)
+    return ok(message="删除成功（关联的预约与评分已级联删除）")
+
+
+# ============================================================
+# 【区域七】预约接口
+# ============================================================
+@app.post("/api/reservations")
+@require_auth
+def reservation_create():
+    """
+    创建预约：核心业务规则 ——
+      1) 电影必须存在；2) 场次时间必须是未来；3) 票数 1~5 张；
+      4) 总价由【后端】用数据库里的票价算出（价格不信任前端，防止篡改）。
+    """
+    body = request.get_json(silent=True) or {}
+    movie = query("SELECT id, title, price FROM movie WHERE id=%s",
+                  (body.get("movie_id"),), one=True)
+    if not movie:
+        return fail("电影不存在", 404)
+
+    try:
+        show_time = datetime.strptime(body.get("show_time") or "", "%Y-%m-%d %H:%M")
+        seats = int(body.get("seats") or 1)
+        assert 1 <= seats <= 5
+    except (ValueError, AssertionError):
+        return fail("场次时间或票数格式不正确（票数 1~5）")
+    if show_time <= datetime.now():
+        return fail("预约场次必须是将来的时间")
+
+    total_price = round(movie["price"] * seats, 2)  # 消费金额：服务端权威计算
+    _, new_id = execute(
+        """INSERT INTO reservation (user_id, movie_id, show_time, seats, total_price, status)
+           VALUES (%s,%s,%s,%s,%s,'已预约')""",
+        (g.user["id"], movie["id"], show_time, seats, total_price))
+    return ok({"id": new_id, "total_price": total_price}, "预约成功")
+
+
+@app.get("/api/reservations/my")
+@require_auth
+def reservation_my():
+    """我的预约：JOIN 电影表带出片名/类型/海报色，按场次倒序（最近要看的在最上面）。"""
+    rows = query(
+        """SELECT r.id, r.show_time, r.seats, r.total_price, r.status, r.created_at,
+                  m.id AS movie_id, m.title, m.genre, m.poster_color, m.duration
+           FROM reservation r JOIN movie m ON m.id = r.movie_id
+           WHERE r.user_id = %s ORDER BY r.show_time DESC""", (g.user["id"],))
+    return ok(rows)
+
+
+def _own_reservation(res_id):
+    """工具函数：查出当前用户名下的一条预约，查不到/不属于自己都返回 None。"""
+    return query("SELECT * FROM reservation WHERE id=%s AND user_id=%s",
+                 (res_id, g.user["id"]), one=True)
+
+
+@app.put("/api/reservations/<int:res_id>/cancel")
+@require_auth
+def reservation_cancel(res_id):
+    """取消预约：只允许取消自己名下、状态为"已预约"的记录。"""
+    row = _own_reservation(res_id)
+    if not row:
+        return fail("预约不存在", 404)
+    if row["status"] != "已预约":
+        return fail("该预约当前状态不可取消")
+    execute("UPDATE reservation SET status='已取消' WHERE id=%s", (res_id,))
+    return ok(message="已取消预约")
+
+
+@app.put("/api/reservations/<int:res_id>/complete")
+@require_auth
+def reservation_complete(res_id):
+    """标记完成：模拟"看完了这场电影"，完成后用户就可以去评分了。"""
+    row = _own_reservation(res_id)
+    if not row:
+        return fail("预约不存在", 404)
+    if row["status"] != "已预约":
+        return fail("该预约当前状态不可标记完成")
+    execute("UPDATE reservation SET status='已完成' WHERE id=%s", (res_id,))
+    return ok(message="已标记完成，欢迎评分")
+
+
+# ============================================================
+# 【区域八】评分接口
+# ============================================================
+@app.post("/api/ratings")
+@require_auth
+def rating_upsert():
+    """
+    打分（1~10 分）+ 短评。
+    数据库有 UNIQUE(user_id, movie_id) 联合唯一约束，配合
+    INSERT ... ON DUPLICATE KEY UPDATE 实现"首次打分插入、再次提交变修改"，
+    一条 SQL 同时完成两种语义（upsert）。
+    """
+    body = request.get_json(silent=True) or {}
+    try:
+        score = int(body.get("score"))
+        assert 1 <= score <= 10
+    except (ValueError, TypeError, AssertionError):
+        return fail("评分必须是 1~10 的整数")
+    comment = (body.get("comment") or "").strip()[:500]
+    movie_id = body.get("movie_id")
+    if not query("SELECT id FROM movie WHERE id=%s", (movie_id,), one=True):
+        return fail("电影不存在", 404)
+
+    execute(
+        """INSERT INTO rating (user_id, movie_id, score, comment)
+           VALUES (%s,%s,%s,%s)
+           ON DUPLICATE KEY UPDATE score = VALUES(score), comment = VALUES(comment)""",
+        (g.user["id"], movie_id, score, comment))
+    return ok(message="评分成功")
+
+
+# ============================================================
+# 【区域九】统计接口（热度分析）
+# ============================================================
+@app.get("/api/stats/overview")
+def stats_overview():
+    """总览：几张卡片上的大数字，COUNT/SUM/AVG 聚合函数一次查完。"""
+    row = query(
+        """SELECT
+             (SELECT COUNT(*) FROM movie)                          AS movie_count,
+             (SELECT COUNT(*) FROM `user`)                         AS user_count,
+             (SELECT COUNT(*) FROM reservation WHERE status<>'已取消') AS res_count,
+             (SELECT COUNT(*) FROM rating)                         AS rating_count,
+             (SELECT COALESCE(SUM(total_price),0) FROM reservation
+                WHERE status<>'已取消')                            AS total_revenue,
+             (SELECT COALESCE(AVG(score),0) FROM rating)           AS avg_score""",
+        one=True)
+    row["avg_score"] = round(row["avg_score"], 1)
+    return ok(row)
+
+
+@app.get("/api/stats/hot")
+def stats_hot():
+    """
+    热度榜：按 hot_score（预约量60% + 口碑40%）排序，
+    同时返回预约量、平均分、票房，供前端表格和柱状图使用。
+    """
+    limit = min(40, max(1, int(request.args.get("limit", 10))))
+    hs = hot_score_sql()
+    rows = query(
+        f"""SELECT id, title, genre, poster_color, res_count, avg_score,
+                   rating_count, revenue, {hs} AS hot_score
+            FROM v_movie_stats ORDER BY hot_score DESC LIMIT %s""", (limit,))
+    return ok(rows)
+
+
+@app.get("/api/stats/genre")
+def stats_genre():
+    """类型分布：对统计视图按 genre GROUP BY，得到各类型的片量/预约量/口碑/票房。"""
+    rows = query(
+        """SELECT genre, COUNT(*) AS movie_count, SUM(res_count) AS res_count,
+                  ROUND(AVG(avg_score),1) AS avg_score, SUM(revenue) AS revenue
+           FROM v_movie_stats GROUP BY genre ORDER BY res_count DESC""")
+    return ok(rows)
+
+
+@app.get("/api/stats/trend")
+def stats_trend():
+    """
+    近 N 天预约趋势（默认 30 天）。
+    难点：没预约的日期也要出现在折线图上（否则图会"缺牙"）。
+    解法：WITH RECURSIVE 先造出连续日期序列，再 LEFT JOIN 预约表按天聚合，
+          没数据的日期补 0。这是 MySQL 8 的递归 CTE 语法。
+    """
+    days = min(90, max(7, int(request.args.get("days", 30))))
+    rows = query(
+        """WITH RECURSIVE dates AS (
+               SELECT DATE_SUB(CURDATE(), INTERVAL %s DAY) AS d
+               UNION ALL
+               SELECT DATE_ADD(d, INTERVAL 1 DAY) FROM dates WHERE d < CURDATE()
+           )
+           SELECT DATE_FORMAT(d, '%%m-%%d') AS day,
+                  COALESCE(COUNT(r.id), 0)  AS count,
+                  COALESCE(SUM(r.total_price), 0) AS revenue
+           FROM dates
+           LEFT JOIN reservation r
+             ON DATE(r.created_at) = d AND r.status <> '已取消'
+           GROUP BY d ORDER BY d""", (days - 1,))
+    return ok(rows)
+
+
+@app.get("/api/stats/users")
+@require_admin
+def stats_users():
+    """用户活跃榜（管理员可见）：LEFT JOIN 统计每人的预约量与消费额。"""
+    rows = query(
+        """SELECT u.id, u.username, u.nickname, u.role, u.created_at,
+                  COUNT(r.id) AS res_count,
+                  COALESCE(SUM(r.total_price),0) AS total_spend
+           FROM `user` u
+           LEFT JOIN reservation r
+             ON r.user_id = u.id AND r.status <> '已取消'
+           GROUP BY u.id ORDER BY res_count DESC, total_spend DESC""")
+    return ok(rows)
+
+
+# ============================================================
+# 【区域十】个性化推荐（简易内容推荐算法）
+# ============================================================
+@app.get("/api/recommend")
+@require_auth
+def recommend():
+    """
+    简易个性化推荐：完全基于该用户的 评分 + 预约 + 消费 三类行为数据。
+    算法四步（纯 Python 实现，便于理解原理）：
+
+      第 1 步  行为收集：拉出用户所有评分与有效预约记录；
+      第 2 步  画像构建：把行为折算成"类型兴趣分"——
+                 评分行为：score/10 × 3 分（越喜欢权重越高）
+                 预约行为：已完成 +2 分（看完=强兴趣），已预约 +1 分
+                 消费行为：每消费 50 元 +1 分（花得多=真爱）
+               → 得到 {'科幻': 8.4, '动画': 5.1, ...} 的兴趣字典；
+      第 3 步  候选筛选：排除已评分/已预约过的电影（推荐"新"内容）；
+      第 4 步  打分排序：候选电影得分 = 类型兴趣分 + 全站均分/10 × 2（口碑加成）
+               → 取 TopN，并换算成"匹配度百分比"返回。
+
+      冷启动：新用户没有任何行为数据时，退化为"全站热门推荐"。
+    """
+    top_n = min(12, max(1, int(request.args.get("top", 8))))
+    uid = g.user["id"]
+
+    # ---------- 第 1 步：收集行为 ----------
+    # 一次把"电影ID → 类型"的映射查好（40 部电影），后面就不用每条记录单独查库了
+    genre_of = {m["id"]: m["genre"] for m in query("SELECT id, genre FROM movie")}
+    rated_rows = query("SELECT movie_id, score FROM rating WHERE user_id=%s", (uid,))
+    res_rows = query(
+        "SELECT movie_id, status, total_price FROM reservation "
+        "WHERE user_id=%s AND status<>'已取消'", (uid,))
+    seen_movie_ids = {r["movie_id"] for r in rated_rows} | {r["movie_id"] for r in res_rows}
+
+    # ---------- 第 2 步：构建类型兴趣画像 ----------
+    genre_interest = {}
+    for r in rated_rows:                      # 评分行为
+        gname = genre_of.get(r["movie_id"])
+        if gname:
+            genre_interest[gname] = genre_interest.get(gname, 0) + r["score"] / 10 * 3
+    for r in res_rows:                        # 预约行为 + 消费行为
+        gname = genre_of.get(r["movie_id"])
+        if gname:
+            base = 2 if r["status"] == "已完成" else 1
+            # 注意：MySQL 的 DECIMAL 字段返回 Decimal 类型，必须先转 float 才能与 int 相加
+            genre_interest[gname] = genre_interest.get(gname, 0) \
+                + base + float(r["total_price"]) / 50
+
+    # ---------- 冷启动：无行为数据 → 全站热门兜底 ----------
+    if not genre_interest:
+        hs = hot_score_sql()
+        rows = query(
+            f"""SELECT id, title, genre, duration, poster_color, price, avg_score,
+                       rating_count, res_count, {hs} AS hot_score
+                FROM v_movie_stats ORDER BY hot_score DESC LIMIT %s""", (top_n,))
+        for r in rows:
+            r["match"] = 60
+            r["reason"] = "全站热门影片，先从大家都在看的开始"
+        return ok(rows)
+
+    # ---------- 第 3 步：筛选候选电影（没看过的） ----------
+    all_movies = query(f"""SELECT id, title, genre, duration, poster_color, price,
+                                  avg_score, rating_count, res_count,
+                                  {hot_score_sql()} AS hot_score
+                           FROM v_movie_stats""")
+    candidates = [m for m in all_movies if m["id"] not in seen_movie_ids]
+
+    # ---------- 第 4 步：给候选电影打分并排序 ----------
+    scored = []
+    for m in candidates:
+        # 类型兴趣分（该类型用户没接触过则为 0）+ 口碑加成
+        s = genre_interest.get(m["genre"], 0) + (m["avg_score"] or 0) / 10 * 2
+        m["_score"] = round(s, 2)
+        scored.append(m)
+    scored.sort(key=lambda x: x["_score"], reverse=True)
+    top = scored[:top_n]
+
+    # 换算匹配度：最高分者 100%，其余按比例缩到 40% 以上（视觉更好看）
+    max_s = top[0]["_score"] if top and top[0]["_score"] > 0 else 1
+    for m in top:
+        m["match"] = int(40 + 60 * m["_score"] / max_s)
+        # 推荐理由：找出用户最感兴趣的 1~2 个类型
+        fav = sorted(genre_interest.items(), key=lambda kv: kv[1], reverse=True)[:2]
+        if m["genre"] in [k for k, _ in fav]:
+            m["reason"] = f"与你偏好的「{m['genre']}」类型高度匹配"
+        else:
+            m["reason"] = f"{m['genre']}片中的高口碑之作（均分 {m['avg_score']}）"
+        del m["_score"]  # 内部字段不返回给前端
+    return ok(top)
+
+
+# ============================================================
+# 【区域十一】全局异常兜底与启动入口
+# ============================================================
+@app.errorhandler(Exception)
+def on_error(e):
+    """任何接口抛出的未处理异常都兜到这里，返回 500 JSON（而不是 HTML 错误页）。"""
+    import traceback
+    traceback.print_exc()  # 控制台打印完整堆栈，方便调试
+    return jsonify({"code": 500, "message": f"服务器内部错误: {e}", "data": None}), 500
+
+
+if __name__ == "__main__":
+    from db import init_db
+    init_db()  # 启动前自动确保库表存在（没跑过 db.py 也能直接启动）
+    # debug=True：代码改动自动重启 + 报错详情；生产环境必须关闭
+    app.run(host="127.0.0.1", port=5000, debug=True)

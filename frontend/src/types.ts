@@ -1,0 +1,98 @@
+/**
+ * types.ts —— 全局 TypeScript 类型定义
+ * =====================================
+ * 前后端通过 JSON 通信，这里把后端返回的数据结构"翻译"成 TS 接口，
+ * 写代码时有自动补全和类型检查，能提前发现字段名写错等问题。
+ */
+
+/** 登录用户信息（对应后端 user 表） */
+export interface User {
+  id: number
+  username: string
+  nickname: string
+  role: 'user' | 'admin' // 普通用户 / 管理员
+}
+
+/** 电影卡片/列表项（对应后端统计视图 v_movie_stats 的返回） */
+export interface Movie {
+  id: number
+  title: string
+  genre: string          // 类型：科幻/动作/喜剧……
+  duration: number       // 片长（分钟）
+  release_date: string   // 上映日期 "2023-01-22"
+  price: number          // 票价（元）
+  director: string
+  description: string
+  poster_color: string   // 海报主题色（十六进制），前端用来画渐变海报
+  res_count: number      // 有效预约量（来自视图）
+  avg_score: number      // 平均评分 0~10（来自视图）
+  rating_count: number   // 评分人数
+  revenue: number        // 票房（消费总额）
+  hot_score?: number     // 综合热度分 0~100（预约60% + 口碑40%）
+  ratings?: Rating[]     // 仅详情接口返回：该电影的评分列表
+}
+
+/** 一条评分记录 */
+export interface Rating {
+  id: number
+  score: number          // 1~10
+  comment: string
+  created_at: string
+  nickname: string       // 评分用户的昵称
+  username: string
+}
+
+/** 一条预约记录（"我的预约"页用） */
+export interface Reservation {
+  id: number
+  show_time: string      // 场次时间
+  seats: number          // 票数
+  total_price: number    // 消费总额
+  status: '已预约' | '已完成' | '已取消'
+  created_at: string
+  movie_id: number
+  title: string
+  genre: string
+  poster_color: string
+  duration: number
+}
+
+/** 热度分析页 · 总览指标 */
+export interface Overview {
+  movie_count: number
+  user_count: number
+  res_count: number
+  rating_count: number
+  total_revenue: number
+  avg_score: number
+}
+
+/** 热度分析页 · 类型分布的一行 */
+export interface GenreStat {
+  genre: string
+  movie_count: number
+  res_count: number
+  avg_score: number
+  revenue: number
+}
+
+/** 热度分析页 · 每日趋势的一行 */
+export interface TrendPoint {
+  day: string      // "06-15" 这样的日期标签
+  count: number    // 当日有效预约量
+  revenue: number  // 当日消费金额
+}
+
+/** 推荐页 · 推荐卡片 */
+export interface RecommendItem extends Movie {
+  match: number    // 匹配度 0~100
+  reason: string   // 推荐理由文案
+}
+
+/** 电影列表接口的返回结构（含分页信息） */
+export interface MovieListResp {
+  total: number
+  page: number
+  page_size: number
+  items: Movie[]
+}
