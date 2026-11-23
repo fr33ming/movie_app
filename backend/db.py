@@ -27,13 +27,18 @@ import pymysql          # PyMySQL：纯 Python 实现的 MySQL 驱动，pip inst
 # 【区域二】数据库连接配置
 # ============================================================
 # 课程项目写死配置最直观；如果是生产环境，应改为从环境变量或配置文件读取
+
+import os
+from dotenv import load_dotenv
+load_dotenv()
+
 DB_CONFIG = {
-    "host": "127.0.0.1",   # MySQL 地址（本机）
-    "port": 3306,          # MySQL 默认端口
-    "user": "root",        # 用户名（按需改成自己的账号）
-    "password": "123456",  # 密码（按需修改）
-    "charset": "utf8mb4",  # 字符集：utf8mb4 才能完整支持中文和 emoji
-    "autocommit": True,    # 自动提交：每条 INSERT/UPDATE 立即生效（课程项目简化处理）
+    "host": "127.0.0.1",                # MySQL 地址（本机）
+    "port": 3306,                       # MySQL 默认端口
+    "user": os.getenv("DB_USER"),       # 用户名（按需改成自己的账号）
+    "password": os.getenv("DB_PWD"),    # 密码（按需修改）
+    "charset": "utf8mb4",               # 字符集：utf8mb4 才能完整支持中文和 emoji
+    "autocommit": True,                 # 自动提交：每条 INSERT/UPDATE 立即生效（课程项目简化处理）
 }
 DB_NAME = "movie_db"       # 本项目使用的数据库名
 

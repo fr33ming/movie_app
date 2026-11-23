@@ -12,9 +12,10 @@
 | 前端  | React 19 + TypeScript + Vite + react-router-dom + recharts |
 
 ## 快速启动
+后端需要从`.env.example`复制并修改为`.env`，并根据实际情况修改数据库用户名和密码
 
 ```bash
-# 1) 后端：装依赖 → 改数据库密码（backend/db.py 的 DB_CONFIG）→ 造数据 → 启动
+# 1) 后端：装依赖 → 复制并修改.env → 造数据 → 启动
 cd backend
 pip install -r requirements.txt
 python seed.py      # 自动建库建表 + 灌入 40 电影/32 用户/600 预约/460 评分
