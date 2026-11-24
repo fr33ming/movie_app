@@ -19,21 +19,20 @@ export default function Navbar() {
 
   // NavLink 会给当前选中的链接自动加 "active" class（配合 CSS 高亮）
   return (
-    <header className="navbar">
-      <div className="nav-brand" onClick={() => navigate('/')}>
+    <header className="sticky top-0 z-50 flex items-center gap-3 p-5 bg-slate-950">
+      <div className="text-lg cursor-pointer" onClick={() => navigate('/')}>
         🎬 <b>影约</b>
-        <span className="brand-sub">· 电影预约平台</span>
       </div>
 
-      <nav className="nav-links">
-        <NavLink to="/">电影广场</NavLink>
-        <NavLink to="/stats">热度分析</NavLink>
-        {user && <NavLink to="/recommend">为你推荐</NavLink>}
-        {user && <NavLink to="/my">我的预约</NavLink>}
-        {user?.role === 'admin' && <NavLink to="/admin">影片管理</NavLink>}
+      <nav className="flex flex-1 gap-3">
+        <NavLink to="/" className={({ isActive }) => `rounded-lg px-4 py-2 text-sm transition-colors hover:bg-slate-700 ${isActive ? 'bg-slate-700' : 'text-slate-400'}`}>电影广场</NavLink>
+        <NavLink to="/stats" className={({ isActive }) => `rounded-lg px-4 py-2 text-sm transition-colors hover:bg-slate-700 ${isActive ? 'bg-slate-700' : 'text-slate-400'}`}>热度分析</NavLink>
+        {user && <NavLink to="/recommend" className={({ isActive }) => `rounded-lg px-4 py-2 text-sm transition-colors hover:bg-slate-700 ${isActive ? 'bg-slate-700' : 'text-slate-400'}`}>为你推荐</NavLink>}
+        {user && <NavLink to="/my" className={({ isActive }) => `rounded-lg px-4 py-2 text-sm transition-colors hover:bg-slate-700 ${isActive ? 'bg-slate-700' : 'text-slate-400'}`}>我的预约</NavLink>}
+        {user?.role === 'admin' && <NavLink to="/admin" className={({ isActive }) => `rounded-lg px-4 py-2 text-sm transition-colors hover:bg-slate-700 ${isActive ? 'bg-slate-700' : 'text-slate-400'}`}>影片管理</NavLink>}
       </nav>
 
-      <div className="nav-user">
+      <div className="flex items-center text-sm gap-3">
         {user ? (
           <>
             <span className="avatar">{user.nickname.slice(0, 1)}</span>

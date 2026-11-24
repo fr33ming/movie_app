@@ -114,7 +114,7 @@ export default function Admin() {
                 <td>{m.avg_score.toFixed(1)}</td>
                 <td>
                   <button className="btn btn-sm" onClick={() => openEdit(m)}>编辑</button>
-                  <button className="btn btn-sm btn-danger" style={{ marginLeft: 8 }}
+                  <button className="btn btn-sm btn-danger ml-2"
                     onClick={() => handleDelete(m)}>删除</button>
                 </td>
               </tr>
@@ -151,12 +151,12 @@ export default function Admin() {
 
       {/* ---- 新增/编辑模态框 ---- */}
       {editing && (
-        <div className="modal-mask" onClick={() => setEditing(null)}>
+        <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/60" onClick={() => setEditing(null)}>
           {/* 点遮罩关闭；点击内容区 stopPropagation 防误关 */}
-          <div className="modal" onClick={e => e.stopPropagation()}>
-            <h2>{editing.id ? '编辑电影' : '新增电影'}</h2>
-            <div className="form-grid">
-              <div className="field full">片名 *
+          <div className="max-h-[86vh] w-[460px] overflow-auto rounded-lg border border-slate-800 bg-slate-900 p-6" onClick={e => e.stopPropagation()}>
+            <h2 className="mb-4.5 text-lg">{editing.id ? '编辑电影' : '新增电影'}</h2>
+            <div className="grid grid-cols-2 gap-3">
+              <div className="field col-span-full">片名 *
                 <input value={editing.title}
                   onChange={e => setEditing({ ...editing, title: e.target.value })} />
               </div>
@@ -187,12 +187,12 @@ export default function Admin() {
                 <input type="color" value={editing.poster_color}
                   onChange={e => setEditing({ ...editing, poster_color: e.target.value })} />
               </div>
-              <div className="field full">简介
+              <div className="field col-span-full">简介
                 <textarea rows={3} value={editing.description}
                   onChange={e => setEditing({ ...editing, description: e.target.value })} />
               </div>
             </div>
-            <div className="modal-actions">
+            <div className="mt-5 flex justify-end gap-2.5">
               <button className="btn btn-ghost" onClick={() => setEditing(null)}>取消</button>
               <button className="btn btn-primary" onClick={handleSave}>保存</button>
             </div>

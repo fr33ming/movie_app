@@ -97,10 +97,10 @@ export default function Movies() {
 
       {/* ---- 分页器 ---- */}
       {data && data.total > data.page_size && (
-        <div className="pager">
+        <div className="mt-7 flex items-center justify-center gap-2">
           <button className="btn btn-sm" disabled={page <= 1}
             onClick={() => setPage(p => p - 1)}>上一页</button>
-          <span className="cur">
+          <span className="text-sm text-slate-400">
             第 {page} 页 / 共 {Math.ceil(data.total / data.page_size)} 页
           </span>
           <button className="btn btn-sm" disabled={page * data.page_size >= data.total}

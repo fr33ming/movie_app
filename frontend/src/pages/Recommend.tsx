@@ -30,7 +30,7 @@ export default function Recommend() {
       <h1 className="page-title">为你推荐 🎯</h1>
       <p className="page-desc">
         基于你的评分、预约与消费行为构建的偏好画像 · 
-        <button className="btn btn-sm btn-ghost" onClick={fetchRec} style={{ marginLeft: 8 }}>
+        <button className="btn btn-sm btn-ghost ml-2" onClick={fetchRec}>
           🔄 刷新推荐
         </button>
       </p>

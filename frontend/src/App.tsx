@@ -35,9 +35,9 @@ function RequireAuth({ children, kind }: { children: React.ReactNode; kind?: 'ad
 /** 主布局：顶部导航 + 内容区（登录页之外的页面共用） */
 function Layout({ children }: { children: React.ReactNode }) {
   return (
-    <div className="app-shell">
+    <div className="flex flex-col h-full">
       <Navbar />
-      <main className="page">{children}</main>
+      <main className="flex-1 p-10">{children}</main>
     </div>
   )
 }

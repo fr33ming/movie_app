@@ -60,29 +60,28 @@ export default function MyReservations() {
 
       {list.length === 0 && <div className="empty">还没有预约记录，去电影广场逛逛吧 🍿</div>}
 
-      <div className="res-list">
+      <div className="flex flex-col gap-3.5">
         {list.map(r => (
-          <div className="res-item" key={r.id}>
-            {/* 迷你渐变海报 */}
-            <div className="res-poster" style={{
-              background: `linear-gradient(150deg, ${r.poster_color}, #0b0d12)`,
-            }}>{r.genre}</div>
+          <div className="flex items-center gap-4 rounded-lg border border-slate-800 bg-slate-900 px-4.5 py-3.5" key={r.id}>
+            {/* 迷你海报 */}
+            <div className="flex h-[72px] w-[54px] shrink-0 items-end justify-center overflow-hidden rounded-md pb-1 text-[10px] text-white/85"
+              style={{ background: r.poster_color }}>{r.genre}</div>
 
-            <div className="res-main">
-              <div className="title">{r.title}</div>
-              <div className="res-meta">
-                <span>场次：<b style={{ color: 'var(--text)' }}>{r.show_time}</b></span>
+            <div className="flex-1">
+              <div className="mb-1 text-base font-bold">{r.title}</div>
+              <div className="flex flex-wrap gap-4 text-[13px] text-slate-400">
+                <span>场次：<b className="text-slate-100">{r.show_time}</b></span>
                 <span>{r.seats} 张票</span>
                 <span className={`chip ${STATUS_CHIP[r.status]}`}>{r.status}</span>
               </div>
             </div>
 
-            <div className="res-money">
-              <div className="price">¥{r.total_price}</div>
+            <div className="text-right">
+              <div className="text-lg font-bold text-amber-500">¥{r.total_price}</div>
               <div className="muted">下单 {r.created_at}</div>
             </div>
 
-            <div className="res-actions">
+            <div className="ml-2 flex flex-col gap-2">
               {r.status === '已预约' && (
                 <>
                   <button className="btn btn-sm btn-primary" onClick={() => complete(r.id)}>标记完成</button>

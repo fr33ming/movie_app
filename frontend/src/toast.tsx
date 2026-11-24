@@ -34,9 +34,12 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
     <ToastContext.Provider value={showToast}>
       {children}
       {/* 提示条渲染在页面顶层，固定定位在顶部中间 */}
-      <div className="toast-wrap">
+      <div className="fixed left-1/2 top-[70px] z-[99] flex -translate-x-1/2 flex-col gap-2">
         {items.map(t => (
-          <div key={t.id} className={`toast toast-${t.type}`}>
+          <div key={t.id}
+            className={`toast ${t.type === 'success'
+              ? 'border border-emerald-500/40 bg-[#10281e] text-emerald-400'
+              : 'border border-rose-500/40 bg-[#2c1218] text-rose-500'}`}>
             {t.type === 'success' ? '✅ ' : '⚠️ '}
             {t.text}
           </div>

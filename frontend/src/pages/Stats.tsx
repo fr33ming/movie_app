@@ -41,7 +41,7 @@ export default function Stats() {
       <p className="page-desc">基于预约量、评分、消费金额的全站数据看板 · 实时统计</p>
 
       {/* ============ 1. 总览 KPI 卡片 ============ */}
-      <div className="kpi-grid">
+      <div className="mb-5.5 grid grid-cols-[repeat(auto-fit,minmax(180px,1fr))] gap-4">
         <div className="kpi-card"><div className="label">在映电影</div>
           <div className="value">{overview.movie_count}</div><div className="sub">部</div></div>
         <div className="kpi-card"><div className="label">有效预约</div>
@@ -54,7 +54,7 @@ export default function Stats() {
       </div>
 
       {/* ============ 2 & 3. 热度榜柱状图 + 类型分布饼图 ============ */}
-      <div className="chart-grid">
+      <div className="mb-5.5 grid grid-cols-2 gap-4.5 max-lg:grid-cols-1">
         <div className="chart-card">
           <h3>电影热度 Top10<small>预约量 60% + 口碑 40% 加权</small></h3>
           <ResponsiveContainer width="100%" height={320}>
@@ -102,12 +102,12 @@ export default function Stats() {
       {/* ============ 4. 近 30 天趋势折线图（双轴：量 + 金额） ============ */}
       {/* 注意：这里不用 recharts 自带的 <Legend/> —— v3.11 中它与全宽容器组合
           会导致图表塌陷成 14×14（已实测复现的缺陷），改用两行手写 HTML 图例 */}
-      <div className="chart-card wide" style={{ marginBottom: 22 }}>
+      <div className="chart-card wide mb-5.5">
         <h3>近 30 天预约趋势<small>折线=每日预约单数，虚线=每日消费金额（¥）</small></h3>
         {/* 手写图例（替代 recharts Legend） */}
-        <div style={{ display: 'flex', gap: 18, marginBottom: 6, fontSize: 13 }}>
-          <span><span style={{ color: '#f59e0b' }}>━</span> 预约单数（左轴）</span>
-          <span><span style={{ color: '#3b82f6' }}>╌</span> 消费金额 ¥（右轴）</span>
+        <div className="mb-1.5 flex gap-4.5 text-[13px]">
+          <span><span className="text-amber-500">━</span> 预约单数（左轴）</span>
+          <span><span className="text-blue-500">╌</span> 消费金额 ¥（右轴）</span>
         </div>
         {/* key={trend.length}：数据到达后强制重建图表，确保按真实容器尺寸渲染 */}
         <ResponsiveContainer key={trend.length} width="100%" height={280}>
@@ -138,7 +138,7 @@ export default function Stats() {
           <tbody>
             {hot.map((m, i) => (
               <tr key={m.id}>
-                <td style={{ color: i < 3 ? 'var(--accent)' : 'var(--muted)', fontWeight: i < 3 ? 'bold' : 'normal' }}>
+                <td className={i < 3 ? 'font-bold text-amber-500' : 'text-slate-400'}>
                   {i + 1}
                 </td>
                 <td>{m.title}</td>
@@ -147,7 +147,7 @@ export default function Stats() {
                 <td>{m.avg_score.toFixed(1)}</td>
                 <td>{m.rating_count}</td>
                 <td>{m.revenue?.toFixed(0)}</td>
-                <td style={{ color: 'var(--accent)', fontWeight: 'bold' }}>{m.hot_score}</td>
+                <td className="font-bold text-amber-500">{m.hot_score}</td>
               </tr>
             ))}
           </tbody>

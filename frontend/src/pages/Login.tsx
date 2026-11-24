@@ -53,20 +53,27 @@ export default function Login() {
   }
 
   return (
-    <div className="login-wrap">
-      <div className="login-card">
-        <div className="login-logo">🎬</div>
-        <h1>影约 · 电影预约平台</h1>
-        <p className="login-tip">挑一个好座位，赴一场光影之约</p>
+    <div className="flex min-h-full items-center justify-center bg-slate-950">
+      <div className="w-[400px] rounded-lg border border-slate-800 bg-slate-900 p-8 pt-8.5">
+        <div className="mb-1.5 text-center text-[40px]">🎬</div>
+        <h1 className="mb-1 text-center text-[22px]">影约 · 电影预约平台</h1>
+        <p className="mb-6 text-center text-[13px] text-slate-400">挑一个好座位，赴一场光影之约</p>
 
         {/* ---- 模式切换 tab ---- */}
-        <div className="login-tabs">
-          <button className={mode === 'login' ? 'on' : ''} onClick={() => setMode('login')}>登录</button>
-          <button className={mode === 'register' ? 'on' : ''} onClick={() => setMode('register')}>注册</button>
+        <div className="mb-5.5 flex rounded-lg bg-slate-800 p-1">
+          {(['login', 'register'] as const).map(m => (
+            <button key={m} onClick={() => setMode(m)}
+              className={`flex-1 cursor-pointer rounded-md border-none px-2 py-2 text-sm transition-colors ${mode === m
+                ? 'bg-amber-500 font-bold text-slate-950'
+                : 'bg-transparent text-slate-400 hover:text-slate-100'}`}>
+              {m === 'login' ? '登录' : '注册'}
+            </button>
+          ))}
         </div>
 
-        <form className="login-form" onSubmit={handleSubmit}>
+        <form className="flex flex-col gap-3" onSubmit={handleSubmit}>
           <input
+            className="px-3.5 py-3"
             placeholder="用户名（3~20 位字母/数字/下划线）"
             value={username}
             onChange={e => setUsername(e.target.value)}
@@ -74,25 +81,27 @@ export default function Login() {
           {/* 注册模式多一个昵称输入框 */}
           {mode === 'register' && (
             <input
+              className="px-3.5 py-3"
               placeholder="昵称（可选，默认同用户名）"
               value={nickname}
               onChange={e => setNickname(e.target.value)}
             />
           )}
           <input
+            className="px-3.5 py-3"
             type="password"
             placeholder="密码（至少 6 位）"
             value={password}
             onChange={e => setPassword(e.target.value)}
           />
-          {error && <div className="login-error">{error}</div>}
+          {error && <div className="text-[13px] text-rose-500">{error}</div>}
           <button className="btn btn-primary" disabled={busy}>
             {busy ? '请稍候…' : mode === 'login' ? '登 录' : '注 册'}
           </button>
         </form>
 
         {/* 演示账号提示：答辩/试用时直接点填 */}
-        <div className="demo-hint">
+        <div className="mt-4.5 rounded-lg bg-slate-800 px-3.5 py-2.5 text-[12.5px] leading-[1.8] text-slate-400">
           演示账号：<b>demo</b> / 123456（普通用户）　<b>admin</b> / admin123（管理员）<br />
           也可以直接注册一个新账号体验完整流程。
         </div>

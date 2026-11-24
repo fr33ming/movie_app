@@ -2,20 +2,11 @@
  * MovieCard.tsx —— 电影海报卡片组件
  * =====================================
  * 列表页 / 推荐页共用的"电影封面"。
- * 项目没有真实图片资源，海报用【纯 CSS 渐变】画出来：
- *   底色 = 数据库 poster_color 字段 → 和一个变亮的副本色组成对角渐变，
+ * 项目没有真实图片资源，海报用色块画出来：
+ *   底色 = 数据库 poster_color 字段，
  *   上面叠片名大字 + 类型角标，观感类似艺术海报。
  */
 import type { Movie } from '../types'
-
-/** 工具函数：把 '#336699' 这样的十六进制颜色整体调亮 amount（0~255） */
-function lighten(hex: string, amount: number): string {
-  const n = parseInt(hex.slice(1), 16)                       // '#336699' -> 3364249
-  const r = Math.min(255, (n >> 16) + amount)                // 取红色分量并加亮
-  const g = Math.min(255, ((n >> 8) & 0xff) + amount)
-  const b = Math.min(255, (n & 0xff) + amount)
-  return `rgb(${r},${g},${b})`
-}
 
 interface Props {
   movie: Movie
@@ -25,29 +16,29 @@ interface Props {
 
 export default function MovieCard({ movie, match, reason }: Props) {
   return (
-    <div className="movie-card">
-      {/* ---- 渐变"海报"区域 ---- */}
+    <div className="cursor-pointer overflow-hidden rounded-lg border border-slate-800 bg-slate-900">
+      {/* ---- "海报"区域 ---- */}
       <div
-        className="movie-poster"
-        style={{
-          background: `linear-gradient(135deg, ${movie.poster_color} 20%, ${lighten(movie.poster_color, 60)} 100%)`,
-        }}
+        className="relative flex h-60 items-end p-4"
+        style={{ background: movie.poster_color }}
       >
-        <span className="poster-genre">{movie.genre}</span>
+        <span className="absolute left-3 top-3 rounded-full bg-black/45 px-2.5 py-0.5 text-xs">{movie.genre}</span>
         <h3 className="poster-title">{movie.title}</h3>
         {/* 推荐页专属：右上角匹配度徽章 */}
-        {match !== undefined && <span className="match-badge">{match}% 匹配</span>}
+        {match !== undefined && (
+          <span className="absolute right-3 top-3 rounded-full bg-slate-900 px-2.5 py-1 text-xs font-bold text-amber-500">{match}% 匹配</span>
+        )}
       </div>
 
       {/* ---- 信息区域 ---- */}
-      <div className="movie-info">
-        <div className="movie-meta">
+      <div className="p-3.5 pt-3">
+        <div className="mb-2 flex flex-wrap items-center gap-2.5">
           <span className="score-badge">★ {movie.avg_score.toFixed(1)}</span>
           <span className="muted">{movie.duration} 分钟</span>
           <span className="muted">🔥 {movie.res_count} 人预约</span>
         </div>
-        {reason && <p className="movie-reason">{reason}</p>}
-        <div className="movie-bottom">
+        {reason && <p className="mb-2 text-[12.5px] text-amber-500">{reason}</p>}
+        <div className="flex items-center justify-between">
           <span className="price">¥{movie.price.toFixed(0)}</span>
           <span className="muted">{movie.rating_count} 人评分</span>
         </div>

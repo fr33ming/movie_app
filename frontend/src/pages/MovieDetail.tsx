@@ -2,7 +2,7 @@
  * MovieDetail.tsx —— 电影详情页（整个系统交互最复杂的页面）
  * =====================================
  * 三块内容：
- *   1. 电影信息（渐变大海报 + 标签 + 简介）
+ *   1. 电影信息（大海报 + 标签 + 简介）
  *   2. 预约面板：选日期 → 选场次 → 选票数 → 实时算总价 → 提交预约
  *   3. 评分区：大家的短评列表 + 我要评分（1~10 滑杆 + 短评）
  */
@@ -103,16 +103,16 @@ export default function MovieDetail() {
   return (
     <div>
       {/* ============ 1. 电影信息 ============ */}
-      <div className="detail-grid">
-        <div className="detail-poster" style={{
-          background: `linear-gradient(160deg, ${movie.poster_color}, #0b0d12)`,
-        }}>
-          <h2 className="poster-title">{movie.title}</h2>
+      <div className="grid grid-cols-[320px_1fr] gap-8 max-lg:grid-cols-1">
+        <div className="flex h-[430px] items-end rounded-lg p-5.5"
+          style={{ background: movie.poster_color }}
+        >
+          <h2 className="text-[26px] font-bold">{movie.title}</h2>
         </div>
 
-        <div className="detail-main">
-          <h1 className="detail-title">{movie.title}</h1>
-          <div className="detail-tags">
+        <div className="flex flex-col gap-4.5">
+          <h1 className="text-3xl">{movie.title}</h1>
+          <div className="flex flex-wrap gap-2.5">
             <span className="chip chip-gold">{movie.genre}</span>
             <span className="chip chip-blue">{movie.duration} 分钟</span>
             <span className="chip chip-green">上映 {movie.release_date}</span>
@@ -120,13 +120,13 @@ export default function MovieDetail() {
             <span className="chip chip-red">🔥 {movie.res_count} 人预约</span>
             {movie.hot_score !== undefined && <span className="chip chip-gold">热度 {movie.hot_score}</span>}
           </div>
-          <p className="detail-desc">
-            <b style={{ color: 'var(--text)' }}>导演：</b>{movie.director || '暂无'}
+          <p className="text-sm leading-[1.8] text-slate-400">
+            <b className="text-slate-100">导演：</b>{movie.director || '暂无'}
             <br /><br />{movie.description || '暂无简介'}
           </p>
 
           {/* ============ 2. 预约面板 ============ */}
-          <div className="reserve-panel">
+          <div className="flex flex-wrap items-end gap-3.5 rounded-lg border border-slate-800 bg-slate-900 p-4.5">
             <div className="field">观影日期
               <select value={date} onChange={e => setDate(e.target.value)}>
                 {nextDays(7).map(d => <option key={d} value={d}>{d}</option>)}
@@ -142,8 +142,8 @@ export default function MovieDetail() {
               <input type="number" min={1} max={5} value={seats}
                 onChange={e => setSeats(Math.max(1, Math.min(5, Number(e.target.value) || 1)))} />
             </div>
-            <div className="field reserve-total">合计
-              <span><b>¥{totalPrice.toFixed(0)}</b>　</span>
+            <div className="field">合计
+              <span><b className="text-xl text-amber-500">¥{totalPrice.toFixed(0)}</b>　</span>
               <button className="btn btn-primary" onClick={handleReserve}>立即预约</button>
             </div>
           </div>
@@ -152,9 +152,9 @@ export default function MovieDetail() {
 
       {/* ============ 3. 评分区 ============ */}
       <h2 className="section-title">我要评分（{alreadyRated ? '再次提交将覆盖原评分' : '1~10 分'}）</h2>
-      <div className="rate-box">
-        <div className="rate-row">
-          <span className="score-num">{myScore} 分</span>
+      <div className="flex flex-col gap-3 rounded-lg border border-slate-800 bg-slate-900 p-4.5">
+        <div className="flex items-center gap-3.5">
+          <span className="w-11 text-[22px] font-bold text-amber-500">{myScore} 分</span>
           {/* range 滑杆：value 变化实时回显数字 */}
           <input type="range" min={1} max={10} value={myScore}
             onChange={e => setMyScore(Number(e.target.value))} />
@@ -169,17 +169,17 @@ export default function MovieDetail() {
       </div>
 
       <h2 className="section-title">大家的热评（{ratings.length}）</h2>
-      <div className="rating-list">
+      <div className="mt-3 flex flex-col gap-3.5">
         {ratings.length === 0 && <div className="empty">还没有人评分，来做第一个吧 ✨</div>}
         {ratings.map(r => (
-          <div className="rating-item" key={r.id}>
-            <div className="rating-head">
+          <div className="rounded-md border border-slate-800 bg-slate-900 px-4 py-3.5" key={r.id}>
+            <div className="mb-2 flex items-center gap-2.5">
               <span className="avatar">{r.nickname.slice(0, 1)}</span>
               <b>{r.nickname}</b>
               <span className="score-badge">★ {r.score}</span>
               <span className="muted">{r.created_at}</span>
             </div>
-            <p>{r.comment || '（没有留下短评）'}</p>
+            <p className="text-sm leading-[1.6] text-slate-300">{r.comment || '（没有留下短评）'}</p>
           </div>
         ))}
       </div>
