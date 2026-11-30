@@ -17,9 +17,9 @@
 ```bash
 # 1) 后端：装依赖 → 复制并修改.env → 造数据 → 启动
 cd backend
-pip install -r requirements.txt
-python seed.py      # 自动建库建表 + 灌入 40 电影/32 用户/600 预约/460 评分
-python app.py       # http://127.0.0.1:5000
+uv sync
+uv run python seed.py      # 自动建库建表 + 灌入 40 电影/32 用户/600 预约/460 评分
+uv run python app.py       # http://127.0.0.1:5000
 
 # 2) 前端：新开终端
 cd frontend
