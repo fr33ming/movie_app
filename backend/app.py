@@ -40,6 +40,8 @@ import base64
 import functools
 import hashlib
 import re
+import threading
+from collections import defaultdict
 from datetime import date, datetime
 from decimal import Decimal
 
@@ -193,6 +195,17 @@ def require_auth(fn):
         g.user = user
         return fn(*args, **kwargs)
     return wrapper
+
+
+# ---- 并发守卫：每个用户一把锁，防止同一用户并发重复提交预约 ----
+# 全局锁只保护"取用户锁"这一瞬间，真正排队的是各自用户的锁，互不阻塞。
+_user_locks = defaultdict(threading.Lock)
+_locks_guard = threading.Lock()
+
+
+def _user_lock(user_id):
+    with _locks_guard:
+        return _user_locks[user_id]
 
 
 def require_admin(fn):
@@ -429,11 +442,19 @@ def reservation_create():
     if show_time <= datetime.now():
         return fail("预约场次必须是将来的时间")
 
-    total_price = round(movie["price"] * seats, 2)  # 消费金额：服务端权威计算
-    _, new_id = execute(
-        """INSERT INTO reservation (user_id, movie_id, show_time, seats, total_price, status)
-           VALUES (%s,%s,%s,%s,%s,'已预约')""",
-        (g.user["id"], movie["id"], show_time, seats, total_price))
+    # 并发守卫：同一用户的并发请求在这里排队，杜绝双击产生的重复预约
+    with _user_lock(g.user["id"]):
+        dup = query("SELECT id FROM reservation "
+                    "WHERE user_id=%s AND movie_id=%s AND show_time=%s "
+                    "AND status='已预约'",
+                    (g.user["id"], movie["id"], show_time), one=True)
+        if dup:
+            return fail("该场次你已预约过，请勿重复提交")
+        total_price = round(movie["price"] * seats, 2)  # 消费金额：服务端权威计算
+        _, new_id = execute(
+            """INSERT INTO reservation (user_id, movie_id, show_time, seats, total_price, status)
+               VALUES (%s,%s,%s,%s,%s,'已预约')""",
+            (g.user["id"], movie["id"], show_time, seats, total_price))
     return ok({"id": new_id, "total_price": total_price}, "预约成功")
 
 
@@ -449,22 +470,17 @@ def reservation_my():
     return ok(rows)
 
 
-def _own_reservation(res_id):
-    """工具函数：查出当前用户名下的一条预约，查不到/不属于自己都返回 None。"""
-    return query("SELECT * FROM reservation WHERE id=%s AND user_id=%s",
-                 (res_id, g.user["id"]), one=True)
-
-
 @app.put("/api/reservations/<int:res_id>/cancel")
 @require_auth
 def reservation_cancel(res_id):
     """取消预约：只允许取消自己名下、状态为"已预约"的记录。"""
-    row = _own_reservation(res_id)
-    if not row:
-        return fail("预约不存在", 404)
-    if row["status"] != "已预约":
-        return fail("该预约当前状态不可取消")
-    execute("UPDATE reservation SET status='已取消' WHERE id=%s", (res_id,))
+    # 状态判断与更新合并为一条带条件的 UPDATE（原子操作），避免查完到更新之间被并发修改
+    affected, _ = execute(
+        "UPDATE reservation SET status='已取消' "
+        "WHERE id=%s AND user_id=%s AND status='已预约'",
+        (res_id, g.user["id"]))
+    if not affected:
+        return fail("预约不存在或当前状态不可取消", 404)
     return ok(message="已取消预约")
 
 
@@ -472,12 +488,12 @@ def reservation_cancel(res_id):
 @require_auth
 def reservation_complete(res_id):
     """标记完成：模拟"看完了这场电影"，完成后用户就可以去评分了。"""
-    row = _own_reservation(res_id)
-    if not row:
-        return fail("预约不存在", 404)
-    if row["status"] != "已预约":
-        return fail("该预约当前状态不可标记完成")
-    execute("UPDATE reservation SET status='已完成' WHERE id=%s", (res_id,))
+    affected, _ = execute(
+        "UPDATE reservation SET status='已完成' "
+        "WHERE id=%s AND user_id=%s AND status='已预约'",
+        (res_id, g.user["id"]))
+    if not affected:
+        return fail("预约不存在或当前状态不可标记完成", 404)
     return ok(message="已标记完成，欢迎评分")
 
 
