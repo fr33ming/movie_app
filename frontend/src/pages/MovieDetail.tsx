@@ -104,10 +104,17 @@ export default function MovieDetail() {
     <div>
       {/* ============ 1. 电影信息 ============ */}
       <div className="grid grid-cols-[320px_1fr] gap-8 max-lg:grid-cols-1">
-        <div className="flex h-[430px] items-end rounded-lg p-5.5"
+        
+        <div
+          className="relative flex h-[430px] items-end rounded-lg p-5.5 overflow-hidden"
           style={{ background: movie.poster_color }}
         >
-          <h2 className="text-[26px] font-bold">{movie.title}</h2>
+          <img
+            src={`/fig/${movie.title}.png`}
+            alt={movie.title}
+            className="absolute inset-0 w-full h-full object-cover"
+          />
+          <h2 className="relative text-[26px] font-bold">{movie.title}</h2>
         </div>
 
         <div className="flex flex-col gap-4.5">

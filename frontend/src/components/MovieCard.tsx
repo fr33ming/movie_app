@@ -17,13 +17,20 @@ interface Props {
 export default function MovieCard({ movie, match, reason }: Props) {
   return (
     <div className="cursor-pointer overflow-hidden rounded-lg border border-slate-800 bg-slate-900">
+      <h3 className="poster-title">{movie.title}</h3>
       {/* ---- "海报"区域 ---- */}
       <div
         className="relative flex h-60 items-end p-4"
         style={{ background: movie.poster_color }}
       >
+        {/* 海报图片，铺满容器 */}
+        <img
+          src={`/fig/${movie.title}.png`}
+          alt={movie.title}
+          className="absolute inset-0 w-full h-full object-cover"
+        />
         <span className="absolute left-3 top-3 rounded-full bg-black/45 px-2.5 py-0.5 text-xs">{movie.genre}</span>
-        <h3 className="poster-title">{movie.title}</h3>
+        
         {/* 推荐页专属：右上角匹配度徽章 */}
         {match !== undefined && (
           <span className="absolute right-3 top-3 rounded-full bg-slate-900 px-2.5 py-1 text-xs font-bold text-amber-500">{match}% 匹配</span>

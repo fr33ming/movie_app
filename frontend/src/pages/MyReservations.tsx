@@ -64,8 +64,19 @@ export default function MyReservations() {
         {list.map(r => (
           <div className="flex items-center gap-4 rounded-lg border border-slate-800 bg-slate-900 px-4.5 py-3.5" key={r.id}>
             {/* 迷你海报 */}
-            <div className="flex h-[72px] w-[54px] shrink-0 items-end justify-center overflow-hidden rounded-md pb-1 text-[10px] text-white/85"
-              style={{ background: r.poster_color }}>{r.genre}</div>
+            <div
+              className="relative flex h-[72px] w-[54px] shrink-0 items-end justify-center overflow-hidden rounded-md pb-1 text-[10px] text-white/85"
+              style={{ background: r.poster_color }}
+            >
+              <img
+                src={`/fig/${r.title}.png`}
+                alt={r.title}
+                className="absolute inset-0 h-full w-full object-cover"
+              />
+              {/* 底部微渐变，保证小字可读 */}
+              <div className="absolute inset-0 bg-gradient-to-t from-black/70 to-transparent" />
+              <span className="relative">{r.genre}</span>
+            </div>
 
             <div className="flex-1">
               <div className="mb-1 text-base font-bold">{r.title}</div>
