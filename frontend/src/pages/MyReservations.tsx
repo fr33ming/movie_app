@@ -1,11 +1,5 @@
 /**
  * MyReservations.tsx —— 我的预约页
- * =====================================
- * 展示当前登录用户的所有预约记录，按场次时间倒序。
- * 每条记录根据状态渲染不同操作：
- *   已预约 → [标记完成] [取消预约]
- *   已完成 → [去评分]（跳到详情页评分区）
- *   已取消 → 无操作
  */
 import { useCallback, useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
@@ -13,7 +7,6 @@ import { api, BASE_URL } from '../api'
 import { useToast } from '../toast'
 import type { Reservation } from '../types'
 
-/** 状态 → 徽章样式映射 */
 const STATUS_CHIP: Record<string, string> = {
   '已预约': 'chip-blue',
   '已完成': 'chip-green',
@@ -30,7 +23,6 @@ export default function MyReservations() {
   }, [])
   useEffect(fetchList, [fetchList])
 
-  /** 取消预约：只允许"已预约"状态；成功后刷新列表 */
   async function cancel(id: number) {
     if (!confirm('确定取消这场预约吗？')) return
     try {
@@ -42,11 +34,10 @@ export default function MyReservations() {
     }
   }
 
-  /** 标记完成：模拟"看完电影"，完成后可去评分 */
   async function complete(id: number) {
     try {
       await api(`/reservations/${id}/complete`, 'PUT')
-      toast('已标记完成，记得评分哦 ⭐')
+      toast('已标记完成，记得评分')
       fetchList()
     } catch (err: any) {
       toast(err.message, 'error')
@@ -58,12 +49,11 @@ export default function MyReservations() {
       <h1 className="page-title">我的预约</h1>
       <p className="page-desc">共 {list.length} 条记录（已完成的观影会进入你的推荐画像）</p>
 
-      {list.length === 0 && <div className="empty">还没有预约记录，去电影广场逛逛吧 🍿</div>}
+      {list.length === 0 && <div className="empty">还没有预约记录，去电影广场逛逛吧</div>}
 
       <div className="flex flex-col gap-3.5">
         {list.map(r => (
           <div className="flex items-center gap-4 rounded-lg border border-slate-800 bg-slate-900 px-4.5 py-3.5" key={r.id}>
-            {/* 迷你海报 */}
             <div
               className="relative flex h-[72px] w-[54px] shrink-0 items-end justify-center overflow-hidden rounded-md pb-1 text-[10px] text-white/85"
               style={{ background: r.poster_color }}
@@ -74,8 +64,7 @@ export default function MyReservations() {
                 className="absolute inset-0 h-full w-full object-cover"
                 onError={e => (e.currentTarget.style.display = 'none')}
               />
-              {/* 底部微渐变，保证小字可读 */}
-              <div className="absolute inset-0 bg-gradient-to-t from-black/70 to-transparent" />
+              <div className="absolute inset-0 bg-black/30" />
               <span className="relative">{r.genre}</span>
             </div>
 
@@ -88,7 +77,7 @@ export default function MyReservations() {
                 <span className={`chip ${STATUS_CHIP[r.status]}`}>{r.status}</span>
                 {r.party_id && (
                   <button className="chip chip-gold cursor-pointer" onClick={() => navigate(`/party/${r.party_id}`)}>
-                    👥 拼片中
+                    拼片中
                   </button>
                 )}
               </div>

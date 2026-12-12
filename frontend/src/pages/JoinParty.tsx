@@ -1,10 +1,5 @@
 /**
- * JoinParty.tsx —— 拼片加入落地页（SNS 分享入口）
- * =====================================
- * 别人点你分享的链接 / 扫二维码进来时落到的页面：
- *   /join?code=ABC123
- * 先用【公开预览接口】展示房间概况（不用登录），确认后才引导去加入——
- * 多一步确认是为了防止误扫码占座。
+ * JoinParty.tsx —— 拼片加入落地页
  */
 import { useEffect, useState } from 'react'
 import { Link, useNavigate, useSearchParams } from 'react-router-dom'
@@ -37,7 +32,7 @@ export default function JoinParty() {
     }
     try {
       await api('/party/join', 'POST', { code, seats })
-      toast('已加入拼片，欢迎上车 🎉')
+      toast('已加入拼片')
       navigate(`/party/${party!.id}`)
     } catch (err: any) {
       toast(err.message, 'error')
@@ -52,7 +47,7 @@ export default function JoinParty() {
       </div>
     )
   }
-  if (!party) return <div className="loading">加载中…</div>
+  if (!party) return <div className="loading"><span className="spinner" /><span className="ml-2 align-middle">加载中…</span></div>
 
   const scre = party.screening
   const left = scre.seats_total - party.seats_booked
@@ -64,10 +59,10 @@ export default function JoinParty() {
         <div className="mb-1 text-sm text-slate-400">邀请你加入拼片</div>
         <div className="mb-3 text-2xl font-bold">《{scre?.title}》</div>
         <div className="mb-1 text-[14px] text-slate-300">
-          🕐 {scre?.start_time}　📍 {scre?.cinema_name} · {scre?.room_name}
+          {scre?.start_time} {scre?.cinema_name} · {scre?.room_name}
         </div>
         <div className="text-[13px] text-slate-500">
-          发起人：{party.owner_nickname}　成员 {party.members.length} 人 · 余 {left} 座
+          发起人：{party.owner_nickname} 成员 {party.members.length} 人 · 余 {left} 座
         </div>
         <div className="mt-3">
           <span className={`chip ${party.status === '招募中' ? 'chip-green' : 'chip-red'}`}>{party.status}</span>
@@ -85,7 +80,7 @@ export default function JoinParty() {
       ) : (
         <div className="empty">
           {party.status !== '招募中' ? '该房间已解散' : '你已加入该房间'}
-          　<Link to={`/party/${party.id}`} className="btn btn-sm">查看房间详情</Link>
+          <Link to={`/party/${party.id}`} className="btn btn-sm ml-2">查看房间详情</Link>
         </div>
       )}
     </div>

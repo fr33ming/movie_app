@@ -39,7 +39,7 @@ function Layout({ children }: { children: React.ReactNode }) {
   return (
     <div className="flex flex-col h-full">
       <Navbar />
-      <main className="flex-1 p-10">{children}</main>
+      <main className="flex-1 p-6 lg:p-10">{children}</main>
     </div>
   )
 }

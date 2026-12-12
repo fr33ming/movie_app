@@ -1,17 +1,11 @@
 /**
  * Admin.tsx —— 影片管理页（仅管理员可见）
- * =====================================
- * 两个板块：
- *   1. 电影管理：表格展示全部电影 + [新增][编辑][删除] —— 完整的 CRUD 流程
- *      新增/编辑共用一个模态框表单（editing 为 null 时是新增，有值时是编辑）
- *   2. 用户活跃榜：管理员专属接口，展示每个用户的预约量与消费额
  */
 import { useCallback, useEffect, useState } from 'react'
 import { api } from '../api'
 import { useToast } from '../toast'
 import type { Movie, MovieListResp } from '../types'
 
-/** 表单用的电影数据结构（release_date 用空字符串方便 input[type=date] 绑定） */
 interface MovieForm {
   title: string; genre: string; duration: number; release_date: string
   price: number; director: string; description: string; poster_color: string
@@ -25,9 +19,8 @@ export default function Admin() {
   const toast = useToast()
   const [list, setList] = useState<Movie[]>([])
   const [search, setSearch] = useState('')
-  const [users, setUsers] = useState<any[]>([])  // 用户活跃榜
+  const [users, setUsers] = useState<any[]>([])
 
-  // 模态框状态：null=关闭；{}=新增模式；{id...}=编辑模式
   const [editing, setEditing] = useState<(MovieForm & { id?: number }) | null>(null)
 
   const fetchList = useCallback(() => {
@@ -40,10 +33,8 @@ export default function Admin() {
     api<any[]>('/stats/users').then(setUsers).catch(() => {})
   }, [])
 
-  /** 打开"新增"模态框 */
   function openCreate() { setEditing({ ...EMPTY_FORM }) }
 
-  /** 打开"编辑"模态框：把行数据填进表单 */
   function openEdit(m: Movie) {
     setEditing({
       id: m.id, title: m.title, genre: m.genre, duration: m.duration,
@@ -52,7 +43,6 @@ export default function Admin() {
     })
   }
 
-  /** 提交表单：有 id 走 PUT 修改，没有 id 走 POST 新增 */
   async function handleSave() {
     if (!editing) return
     try {
@@ -63,14 +53,13 @@ export default function Admin() {
         await api('/movies', 'POST', editing)
         toast('新增成功')
       }
-      setEditing(null)   // 关闭模态框
-      fetchList()        // 刷新表格
+      setEditing(null)
+      fetchList()
     } catch (err: any) {
       toast(err.message, 'error')
     }
   }
 
-  /** 删除电影：外键级联会清掉相关预约与评分，弹窗二次确认 */
   async function handleDelete(m: Movie) {
     if (!confirm(`确定删除《${m.title}》吗？\n它的 ${m.res_count} 条预约和 ${m.rating_count} 条评分会一并删除！`)) return
     try {
@@ -92,10 +81,9 @@ export default function Admin() {
           <input placeholder="搜索要管理的电影…" value={search}
             onChange={e => setSearch(e.target.value)} />
         </div>
-        <button className="btn btn-primary" onClick={openCreate}>＋ 新增电影</button>
+        <button className="btn btn-primary" onClick={openCreate}>新增电影</button>
       </div>
 
-      {/* ---- 电影管理表格 ---- */}
       <div className="chart-card wide" style={{ marginBottom: 30 }}>
         <table className="table">
           <thead>
@@ -123,7 +111,6 @@ export default function Admin() {
         </table>
       </div>
 
-      {/* ---- 用户活跃榜（管理员专属） ---- */}
       <h2 className="section-title">用户活跃榜</h2>
       <div className="chart-card wide">
         <table className="table">
@@ -149,10 +136,8 @@ export default function Admin() {
         </table>
       </div>
 
-      {/* ---- 新增/编辑模态框 ---- */}
       {editing && (
         <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/60" onClick={() => setEditing(null)}>
-          {/* 点遮罩关闭；点击内容区 stopPropagation 防误关 */}
           <div className="max-h-[86vh] w-[460px] overflow-auto rounded-lg border border-slate-800 bg-slate-900 p-6" onClick={e => e.stopPropagation()}>
             <h2 className="mb-4.5 text-lg">{editing.id ? '编辑电影' : '新增电影'}</h2>
             <div className="grid grid-cols-2 gap-3">

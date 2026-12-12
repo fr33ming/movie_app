@@ -1,9 +1,5 @@
 /**
  * Navbar.tsx —— 顶部导航栏
- * =====================================
- * 展示 logo、页面链接、登录状态。
- * "管理"入口只有 admin 角色才显示（角色权限控制的最直观体现）。
- * 未登录时只显示"电影/热度分析"两个公开页面 + 登录按钮。
  */
 import { NavLink, useNavigate } from 'react-router-dom'
 import { useAuth } from '../auth'
@@ -14,17 +10,16 @@ export default function Navbar() {
 
   function handleLogout() {
     logout()
-    navigate('/login') // 退出后回登录页
+    navigate('/login')
   }
 
-  // NavLink 会给当前选中的链接自动加 "active" class（配合 CSS 高亮）
   return (
-    <header className="sticky top-0 z-50 flex items-center gap-3 p-5 bg-slate-950">
+    <header className="sticky top-0 z-50 flex items-center gap-3 border-b border-slate-800 bg-slate-950/95 px-6 py-4 backdrop-blur-sm">
       <div className="text-lg cursor-pointer" onClick={() => navigate('/')}>
-        🎬 <b>影约</b>
+        <b>影约</b>
       </div>
 
-      <nav className="flex flex-1 gap-3">
+      <nav className="flex flex-1 gap-2">
         <NavLink to="/" className={({ isActive }) => `rounded-lg px-4 py-2 text-sm transition-colors hover:bg-slate-700 ${isActive ? 'bg-slate-700' : 'text-slate-400'}`}>电影广场</NavLink>
         <NavLink to="/stats" className={({ isActive }) => `rounded-lg px-4 py-2 text-sm transition-colors hover:bg-slate-700 ${isActive ? 'bg-slate-700' : 'text-slate-400'}`}>热度分析</NavLink>
         {user && <NavLink to="/recommend" className={({ isActive }) => `rounded-lg px-4 py-2 text-sm transition-colors hover:bg-slate-700 ${isActive ? 'bg-slate-700' : 'text-slate-400'}`}>为你推荐</NavLink>}

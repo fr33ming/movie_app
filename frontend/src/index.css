@@ -5,17 +5,30 @@
     @apply h-full bg-slate-950 font-sans text-slate-100;
   }
 
+  ::-webkit-scrollbar { @apply w-1.5 h-1.5; }
+  ::-webkit-scrollbar-track { @apply bg-transparent; }
+  ::-webkit-scrollbar-thumb { @apply rounded-full bg-slate-700; }
+
   input, select, textarea {
-    @apply bg-slate-800 border border-slate-800 rounded-lg px-3 py-2 text-sm text-slate-100 font-sans outline-none;
+    @apply bg-slate-800 border border-slate-800 rounded-lg px-3 py-2 text-sm text-slate-100 font-sans outline-none transition-colors;
   }
 
   input:focus, select:focus, textarea:focus {
     @apply border-amber-500;
   }
+
+  input[type="range"] {
+    @apply h-1.5 w-full cursor-pointer appearance-none rounded-full bg-slate-700 border-none p-0;
+  }
+  input[type="range"]::-webkit-slider-thumb {
+    @apply h-4 w-4 appearance-none rounded-full bg-amber-500 border-none cursor-pointer;
+  }
+  input[type="range"]::-moz-range-thumb {
+    @apply h-4 w-4 rounded-full bg-amber-500 border-none cursor-pointer;
+  }
 }
 
 @layer components {
-  /* 按钮 */
   .btn {
     @apply cursor-pointer rounded-lg bg-slate-800 px-4 py-2 text-sm text-slate-100 transition-colors
            hover:bg-slate-700 disabled:cursor-not-allowed disabled:opacity-50;
@@ -25,7 +38,6 @@
   .btn-ghost   { @apply bg-transparent text-slate-400 hover:text-slate-100; }
   .btn-sm      { @apply rounded-md px-3 py-1 text-[13px]; }
 
-  /* 状态徽章 */
   .chip { @apply inline-block whitespace-nowrap rounded-full px-2.5 py-0.5 text-xs; }
   .chip-blue  { @apply bg-blue-500/15 text-blue-400; }
   .chip-green { @apply bg-emerald-500/15 text-emerald-400; }
@@ -34,7 +46,6 @@
 
   .score-badge { @apply rounded-md bg-amber-500/15 px-2 py-0.5 text-[13px] font-bold text-amber-500; }
 
-  /* 表格 */
   .table { @apply w-full border-collapse text-sm; }
   .table th, .table td { @apply border-b border-slate-800 px-3.5 py-2.5 text-left; }
   .table th { @apply bg-slate-800/60 text-[13px] font-normal text-slate-400; }
@@ -53,6 +64,11 @@
   .avatar { @apply inline-flex h-8 w-8 items-center justify-center rounded-full bg-slate-700 font-bold; }
 
   .movie-grid { @apply grid grid-cols-[repeat(auto-fill,minmax(215px,1fr))] gap-5; }
+
+  .movie-card {
+    @apply cursor-pointer overflow-hidden rounded-lg border border-slate-800 bg-slate-900
+           transition-all duration-200 hover:-translate-y-1 hover:border-slate-600 hover:shadow-lg;
+  }
 
   .poster-title { @apply text-lg font-bold; }
 
@@ -75,4 +91,8 @@
   .field { @apply flex flex-col gap-1.5 text-[13px] text-slate-400; }
 
   .section-title { @apply mb-3.5 mt-8 text-lg; }
+
+  .spinner {
+    @apply inline-block h-5 w-5 animate-spin rounded-full border-2 border-slate-600 border-t-amber-500;
+  }
 }
