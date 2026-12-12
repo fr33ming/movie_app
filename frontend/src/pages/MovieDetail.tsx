@@ -1,11 +1,12 @@
 /**
  * MovieDetail.tsx —— 电影详情页
  */
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
 import { api, getUser, BASE_URL } from '../api'
 import { useAuth } from '../auth'
 import { useToast } from '../toast'
+import CheckoutModal, { type CheckoutOrder } from '../components/CheckoutModal'
 import type { Movie, Rating, Screening } from '../types'
 
 export default function MovieDetail() {
@@ -18,11 +19,9 @@ export default function MovieDetail() {
   const [ratings, setRatings] = useState<Rating[]>([])
   const [screenings, setScreenings] = useState<Screening[]>([])
 
-  const [screeningId, setScreeningId] = useState<number | null>(null)
-  const [seats, setSeats] = useState(1)
-
   const [myScore, setMyScore] = useState(8)
   const [myComment, setMyComment] = useState('')
+  const [order, setOrder] = useState<CheckoutOrder | null>(null)
 
   const fetchDetail = useCallback(() => {
     api<Movie>(`/movies/${id}`)
@@ -33,26 +32,9 @@ export default function MovieDetail() {
 
   useEffect(() => {
     api<Screening[]>(`/screenings?movie_id=${id}`)
-      .then(list => {
-        setScreenings(list)
-        setScreeningId(list.length ? list[0].id : null)
-      })
+      .then(setScreenings)
       .catch(() => { })
   }, [id])
-
-  const current = useMemo(
-    () => screenings.find(s => s.id === screeningId) || null,
-    [screenings, screeningId])
-
-  const maxSeats = current ? current.seats_left : 0
-  const roomMax = current ? (current.room_max || current.seats_total) : 0
-  const bookLimit = roomMax ? Math.min(maxSeats, roomMax) : maxSeats
-  useEffect(() => {
-    if (bookLimit > 0) setSeats(s => Math.min(Math.max(1, s), bookLimit))
-  }, [bookLimit])
-
-  const totalPrice = useMemo(
-    () => (movie ? movie.price * seats : 0), [movie, seats])
 
   async function handleSubmit(party: boolean) {
     if (!user) {
@@ -60,42 +42,26 @@ export default function MovieDetail() {
       navigate('/login', { state: { from: `/movie/${id}` } })
       return
     }
-    if (!screeningId) {
+    if (screenings.length === 0) {
       toast('这部电影暂无未来场次', 'error')
       return
     }
     if (party) {
-      // 发起拼片：只开邀请入口，不占座；买完票回来点“用我的票加入”
-      try {
-        const data = await api<{ party_id: number; token: string }>(
-          '/party', 'POST', { screening_id: screeningId })
-        toast('拼片房间已创建，买票后即可加入，把邀请链接发给好友吧')
-        navigate('/checkout', { state: {
-          join_token: data.token,
-          screening_id: screeningId,
-          title: movie!.title,
-          start_time: current!.start_time,
-          cinema_name: current!.cinema_name,
-          room_name: current!.room_name,
-          price: movie!.price,
-          seats: 1,
-        } })
-      } catch (err: any) {
-        toast(err.message, 'error')
-      }
+      // 发起拼片：场次在 modal 里选，支付确认时才开团 + 买票 + 自动入团
+      setOrder({
+        create_party: true,
+        title: movie!.title,
+        price: movie!.price,
+        screenings,
+      })
       return
     }
-    // 单人购票：先去假支付页，在那里才真正下单
-    const mv = movie!, cur_scre = current!
-    navigate('/checkout', { state: {
-      screening_id: screeningId,
-      title: mv.title,
-      start_time: cur_scre.start_time,
-      cinema_name: cur_scre.cinema_name,
-      room_name: cur_scre.room_name,
-      price: mv.price,
-      seats,
-    } })
+    // 单人购票：弹 modal，选场次/人数/付款都在里面
+    setOrder({
+      title: movie!.title,
+      price: movie!.price,
+      screenings,
+    })
   }
 
   async function handleRate() {
@@ -153,41 +119,12 @@ export default function MovieDetail() {
             <br /><br />{movie.description || '暂无简介'}
           </p>
 
-          <div className="flex flex-col gap-3 rounded-lg border border-slate-800 bg-slate-900 p-4.5">
-            <div className="flex flex-wrap items-end justify-between gap-x-6 gap-y-3.5">
-              <div className="flex flex-wrap items-end gap-3.5">
-                <div className="field">场次
-                  {screenings.length === 0
-                    ? <span className="muted">暂无未来场次</span>
-                    : (
-                      <select value={screeningId ?? ''} onChange={e => setScreeningId(Number(e.target.value))}>
-                        {screenings.map(s => (
-                          <option key={s.id} value={s.id}>
-                            {s.cinema_name} {s.start_time.slice(5, 16)}
-                          </option>
-                        ))}
-                      </select>
-                    )}
-                </div>
-                <div className="field">人数
-                  <input type="number" min={1} max={bookLimit || undefined} value={seats}
-                    disabled={screenings.length > 0 && bookLimit <= 0}
-                    onChange={e => setSeats(Math.max(1, Math.min(bookLimit || 999, Number(e.target.value) || 1)))} />
-                </div>
-              </div>
-              <div className='flex flex-col gap-2'>
-                <div className="field items-end justify-end">
-                  {roomMax > 0 && <span className="muted text-xs">房间最多 {roomMax} 人 · </span>}
-                  <b className="text-xl leading-none text-amber-500">¥{totalPrice.toFixed(0)}</b>
-                </div>
-                <div className="flex items-center gap-2.5">
-                  <button className="btn btn-primary" disabled={screenings.length > 0 && bookLimit <= 0}
-                    onClick={() => handleSubmit(false)}>立即预约</button>
-                  <button className="btn btn-sm" disabled={screenings.length > 0 && bookLimit <= 0}
-                    onClick={() => handleSubmit(true)}>发起拼片</button>
-                </div>
-              </div>
-            </div>
+          <div className="flex items-center gap-3">
+            <span className="price">¥{movie.price}</span>
+            <button className="btn btn-primary" disabled={screenings.length === 0}
+              onClick={() => handleSubmit(false)}>立即购票</button>
+            <button className="btn btn-sm" disabled={screenings.length === 0}
+              onClick={() => handleSubmit(true)}>发起拼片</button>
           </div>
         </div>
       </div>
@@ -223,6 +160,8 @@ export default function MovieDetail() {
           </div>
         ))}
       </div>
+
+      <CheckoutModal order={order} onClose={() => setOrder(null)} />
     </div>
   )
 }

@@ -535,13 +535,14 @@ def reservation_update_seats(res_id):
     修改预约人数（拼片房间内加入后改自己那份）：
       改人数 = 先放掉旧座位、再按新人数重新占座，
       防超卖校验（余座 + room_max）不通过就整体回滚。
+      减到 0 = 退房：预约置已取消，成员清空时房间自动删除。
     """
     body = request.get_json(silent=True) or {}
     try:
         seats = int(body.get("seats") or 0)
-        assert seats >= 1
+        assert seats >= 0
     except (ValueError, AssertionError):
-        return fail("人数格式不正确（至少 1 人）")
+        return fail("人数格式不正确（0~N）")
 
     with _user_lock(g.user["id"]):
         res = query("SELECT * FROM reservation "
@@ -555,6 +556,21 @@ def reservation_update_seats(res_id):
         room_max = scre["room_max"] or scre["seats_total"]  # 房间人数上限，0=不限
 
         def _update(cur):
+            # 减到 0：等同取消预约（退座 + 成员检查），不走重新占座
+            if seats == 0:
+                cur.execute(
+                    "UPDATE reservation SET status='已取消' WHERE id=%s", (res_id,))
+                cur.execute(
+                    "UPDATE screening SET seats_booked = seats_booked - %s WHERE id = %s",
+                    (res["seats"], scre["id"]))
+                if res["party_id"]:
+                    cur.execute(
+                        "SELECT COUNT(*) AS n FROM reservation "
+                        "WHERE party_id=%s AND status<>'已取消'",
+                        (res["party_id"],))
+                    if cur.fetchone()[0] == 0:
+                        cur.execute("DELETE FROM party WHERE id=%s", (res["party_id"],))
+                return 0
             # 释放旧座位，再按新人数重新占（同一条带条件 UPDATE 合并）
             cur.execute(
                 """UPDATE screening SET seats_booked = seats_booked - %s + %s
@@ -579,6 +595,8 @@ def reservation_update_seats(res_id):
             total = transaction(_update)
         except RuntimeError as e:
             return fail(str(e))
+    if seats == 0:
+        return ok({"total_price": 0}, "已退房")
     return ok({"total_price": total}, "人数已修改")
 
 
