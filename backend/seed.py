@@ -4,27 +4,39 @@ seed.py —— 批量模拟数据生成脚本（灌测试数据用）
 ================================================
 课程项目没有真实业务数据，因此用 Python 的 random 库"造"一批符合业务逻辑的假数据：
   电影 40 部 | 用户 32 个（含 1 个管理员 + 1 个演示账号）
-  预约记录约 600 条 | 评分记录约 450 条
+  影城 6 家 | 影厅约 20 个 | 场次数百条
+  拼片房间约 10 个（都开在未来场次的场次上）
+  预约记录约 600 条（全部挂在真实场次上）| 评分记录约 450 条
 
 数据不是完全均匀乱造的，而是带了三条"业务规律"，让统计图表和推荐算法有东西可学：
   1. 电影热度不均：每部电影有隐藏的"热度权重"，热门片被预约的概率远高于冷门片；
   2. 用户活跃度不均：每个用户有"活跃权重"，有人一个月约十次，有人只约过一两次；
   3. 评分与电影质量挂钩：每部电影有隐藏"质量分"，评分围绕质量分正态波动，
-     且大部分评分来自"已完成观影"的预约（看过才评分，逻辑自洽）。
+     且大部分评分来自"已结束观影"的预约（看过才评分，逻辑自洽）。
+
+场次生成规则：每个影厅每天固定 4 个标准场（10:30/13:30/16:30/19:30），
+覆盖过去 30 天到未来 7 天；电影按热度权重抽排片，所以热门片场次多——
+预约数据天然落在热门片上，"热度不均"的规律自动成立。
 
 运行方式：
     python seed.py            # 清空旧数据，重新生成全部模拟数据（可重复执行）
-    python seed.py --keep     # 保留已有数据，只做增量补充（一般用不上）
+    python seed.py --keep     # 保留旧数据，只做增量补充（一般用不上）
 """
 
 # ============================================================
 # 【区域一】导入依赖与命令行参数
 # ============================================================
 import argparse
+import os
 import random
+import secrets
 from datetime import datetime, timedelta
 
 from db import init_db, get_conn, hash_password
+
+# 海报图片目录（后端 fig/）：seed 时读出来存入 movie.poster 字段，
+# 之后海报的唯一来源就是数据库；新增电影想带海报，把图放进这里再重新 seed
+FIG_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fig")
 
 # 固定随机种子：每次生成的数据完全一样，方便答辩/调试时结果可复现
 # 想换一批数据，命令行传 --seed 123 即可
@@ -149,6 +161,9 @@ def gen_movies():
             "director": director,
             "description": desc,
             "poster_color": color,
+            # 从后端 fig/ 读海报二进制存库；文件不存在则为 NULL（前端回退到 poster_color 纯色底）
+            "poster": (open(os.path.join(FIG_DIR, f"{title}.png"), "rb").read()
+                       if os.path.exists(os.path.join(FIG_DIR, f"{title}.png")) else None),
         })
     return rows
 
@@ -164,9 +179,9 @@ def gen_users():
     """
     rows = [
         {"username": "admin", "password_hash": hash_password("admin123"),
-         "nickname": "平台管理员", "role": "admin", "activity": 0},
+         "nickname": "admin", "role": "admin", "activity": 0},
         {"username": "demo", "password_hash": hash_password("123456"),
-         "nickname": "演示用户小影", "role": "user", "activity": 4},
+         "nickname": "demo", "role": "user", "activity": 4},
     ]
     for i, nick in enumerate(NICKNAMES, start=1):
         rows.append({
@@ -180,66 +195,219 @@ def gen_users():
 
 
 # ============================================================
-# 【区域五】生成预约数据
+# 【区域五】生成影城 / 影厅 / 场次
 # ============================================================
-def gen_reservations(users, movies):
+# -------- 影城素材：4 家 mock 影城 --------
+# 元组含义：(名称, 地址, 区域, 影厅列表[(厅名, 房间人数上限), ...])
+# 房间人数上限 room_max：0 = 不限（按影厅座位数兜底）
+CINEMAS = [
+    ("万达影城（朝阳大悦城店）", "朝阳区朝阳北路101号", "朝阳区",
+     [("1号厅", 100), ("2号厅", 100), ("IMAX厅", 200), ("VIP厅", 12)]),
+    ("百老汇电影中心", "东城区香河园路1号", "东城区",
+     [("1号厅", 90), ("艺术厅", 20)]),
+    ("CGV影城（颐堤港店）", "朝阳区酒仙桥路18号", "朝阳区",
+     [("1号厅", 100), ("2号厅", 100), ("4DX厅", 60)]),
+    ("卢米埃影城（长楹天街店）", "朝阳区常通路3号院", "朝阳区",
+     [("激光厅", 180), ("2号厅", 90), ("3号厅", 90)]),
+]
+# 普通厅 80~150 座，特殊厅固定：IMAX/4DX/激光厅 200~300，VIP/艺术厅 40~60
+# （座位总数 = 下面生成的座位图实际行数，seed 后回填 room.seats_total）
+SEAT_RANGE_BY_NAME = {
+    "IMAX厅": (220, 300), "4DX厅": (120, 160), "激光厅": (180, 240),
+    "VIP厅": (40, 60), "艺术厅": (40, 60),
+}
+
+
+def gen_seat_layout(name: str):
     """
-    核心数据生成器，产出约 600 条预约记录。每条记录按真实业务逻辑推演：
-      随机用户 ×（按热度）随机电影 → 随机场次时间 → 决定票数与总价 → 按时间决定状态。
+    生成影厅座位图：返回 [(row_no, col_no), ...]，不是规则矩形：
+      - 排数不同：IMAX/激光厅 12~14 排，普通厅 7~10 排，VIP/艺术厅 4~5 排
+      - 梯形看台：后排比前排宽 2~6 个座，座位逐排递增
+      - 过道：中间留 1 个空位（col_no 跳号，前端按空位渲染过道）
     """
-    rows = []
-    # 用户抽样权重列表：activity 越高的用户被抽中概率越大
-    user_weights = [u["activity"] for u in users]
-    # 电影抽样权重列表：给每部电影随机发一个 1~10 的"热度权重"
-    # （热门片 weight=10 被抽中概率是冷门片 weight=1 的十倍）
-    movie_heat = {m["title"]: random.randint(1, 10) for m in movies}
+    if name in ("IMAX厅", "激光厅"):
+        rows, front = random.randint(12, 14), random.randint(8, 12)
+    elif name in ("VIP厅", "艺术厅"):
+        rows, front = random.randint(4, 5), random.randint(4, 6)
+    else:
+        rows, front = random.randint(7, 10), random.randint(6, 10)
+    widen = random.choice([2, 4, 6])            # 后排比前排宽几个座
+    layout = []
+    for r in range(1, rows + 1):
+        cap = front + round((r - 1) / max(rows - 1, 1) * widen)  # 第 r 排容量
+        for c in range(1, cap + 1):
+            if c == cap // 2 + 1:               # 过道：跳过中间一个号
+                continue
+            layout.append((r, c))
+    return layout
+
+# 每厅每天的固定开场时刻（4 场/天）
+SHOW_SLOTS = [(10, 30), (13, 30), (16, 30), (19, 30)]
+
+
+def gen_cinemas():
+    """影城 + 影厅：按素材直接翻译，座位数在合理区间随机。"""
+    cinema_rows, room_rows = [], []
+    for name, addr, district, halls in CINEMAS:
+        cinema_rows.append({"name": name, "address": addr, "district": district})
+        for hall, room_max in halls:
+            layout = gen_seat_layout(hall)
+            room_rows.append({"cinema_name": name, "name": hall,
+                              "room_max": room_max,
+                              "seats_total": len(layout),
+                              "layout": layout})
+    return cinema_rows, room_rows
+
+
+def gen_screenings(cinemas, movies, movie_heat):
+    """
+    场次排片：每个影厅 过去 30 天 ~ 未来 7 天，每天 4 个固定场。
+    排哪部片按"热度权重"抽：热门片占到的场次多，预约数据落在它们身上才自然。
+    返回每行的 dict（cinema_name 用于后面反查 id）。
+    """
+    movie_titles = [m["title"] for m in movies]
     movie_weights = [movie_heat[m["title"]] for m in movies]
+    rows = []
+    for room in cinemas["rooms"]:
+        day = -30
+        while day <= 7:
+            date = (NOW + timedelta(days=day)).date()
+            for (hh, mm) in SHOW_SLOTS:
+                title = random.choices(movie_titles, weights=movie_weights, k=1)[0]
+                rows.append({
+                    "cinema_id": room["cinema_id"],
+                    "room_name": room["name"],
+                    "room_max": room["room_max"],
+                    "title": title,
+                    "seats_total": room["seats_total"],
+                    "start_time": datetime.combine(date, datetime.min.time()).replace(
+                        hour=hh, minute=mm),
+                })
+            day += 1
+    return rows
 
-    for _ in range(600):
-        user = random.choices(users, weights=user_weights, k=1)[0]
-        movie = random.choices(movies, weights=movie_weights, k=1)[0]
 
-        # 场次时间：以今天为基准，往回 90 天 ~ 往前 14 天之间随机
-        #（既有大量"历史已观影"，又有少量"未来待观影"，时间趋势图才有形状）
-        offset = random.randint(-90, 14)
-        show_time = NOW + timedelta(days=offset,
-                                    hours=random.randint(9, 21),    # 场次在 9:00~21:59
-                                    minutes=random.choice([0, 10, 20, 30, 40, 50]))
+# ============================================================
+# 【区域六】生成拼片房间
+# ============================================================
+def gen_party_token():
+    """32 位分享令牌：邀请链接的唯一标识。"""
+    return secrets.token_hex(16)
 
-        # 票数 1~3 张，总价 = 票价 × 张数 —— 这就是"消费行为数据"的来源
-        seats = random.randint(1, 3)
-        total_price = round(movie["price"] * seats, 2)
 
-        # 状态规则：场次已过的 → 大概率"已完成"、小概率"已取消"；
-        #          场次未来的 → 大概率"已预约"、小概率"已取消"
-        if offset < 0:
-            status = random.choices(["已完成", "已取消"], weights=[85, 15], k=1)[0]
-        else:
-            status = random.choices(["已预约", "已取消"], weights=[90, 10], k=1)[0]
-
-        # 下单时间：比场次早 1~15 天（提前买票，符合直觉）
-        created_at = show_time - timedelta(days=random.randint(1, 15))
-
+def gen_parties(future_screenings, users, movie_heat):
+    """
+    约 10 个拼片房间，都开在明天及以后的场次上（房间都挂在未开演的场次）。
+    没有房主概念：成员名单在 gen_reservations 里才定，这里只管开房间发 token。
+    热门片的场次更可能被人开团（按热度加权抽样）。
+    """
+    # 候选场次按热度加权：给每个场次补上电影热度权重
+    pool = []
+    for s in future_screenings:
+        if (s["start_time"] - NOW) > timedelta(days=1):
+            pool.extend([s] * movie_heat[s["title"]])
+    tokens, used_scre = set(), set()
+    rows = []
+    attempts = 0
+    while len(rows) < 10 and attempts < 200:
+        attempts += 1
+        s = random.choice(pool)
+        if s["key"] in used_scre:
+            continue
+        used_scre.add(s["key"])
+        token = gen_party_token()
+        while token in tokens:
+            token = gen_party_token()
+        tokens.add(token)
         rows.append({
-            "username": user["username"],
-            "title": movie["title"],
-            "show_time": show_time,
-            "seats": seats,
-            "total_price": total_price,
-            "status": status,
-            "created_at": created_at,
-            "_watched": offset < 0 and status == "已完成",  # 内部标记：这场是否真的看过（给评分用）
+            "scre_key": s["key"], "token": token,
+            "created_at": NOW - timedelta(days=random.randint(0, 5),
+                                          hours=random.randint(0, 20)),
         })
     return rows
 
 
 # ============================================================
-# 【区域六】生成评分数据
+# 【区域七】生成预约数据（全部挂在真实场次上）
+# ============================================================
+def gen_reservations(users, movies, screenings, parties_by_scre):
+    """
+    约 600 条预约记录，每条都挂在一个真实场次上：
+      随机用户 ×（按热度）随机场次 → 决定票数/总价/状态 → 拼片场次的部分成员挂 party_id。
+    拼片房间的成员在生成时就占好座位：先登记拼片成员，再把剩余名额分给单独购票者。
+    """
+    rows = []
+    user_weights = [u["activity"] for u in users]
+    movie_heat = {m["title"]: random.randint(1, 10) for m in movies}
+    scre_weights = [movie_heat[s["title"]] for s in screenings]
+    booked = {s["key"]: 0 for s in screenings}   # 每场次已占座位数，防止超过总座位
+
+    # ---- 第 1 步：先把拼片房间的成员安排进场次（随机 1~4 人，无房主之分）----
+    party_rows = []
+    for p in parties_by_scre:
+        s = p["screening"]
+        members = []
+        for u in random.sample(users, k=random.randint(1, 4)):
+            seats = random.randint(1, 2)
+            if booked[s["key"]] + seats > s["seats_total"]:
+                continue
+            booked[s["key"]] += seats
+            members.append((u, seats))
+        if not members:  # 座位不够，房间空着也没意义
+            continue
+        for (u, seats) in members:
+            party_rows.append({
+                "user": u, "screening": s, "party": p,
+                "seats": seats,
+                "total_price": round(s["movie"]["price"] * seats, 2),
+                "status": "已预约",   # 拼片房间都在未来场次，状态统一为已预约
+                "created_at": max(p["created_at"],
+                                  NOW - timedelta(days=random.randint(1, 7))),
+                "_watched": False,
+            })
+    rows.extend(party_rows)
+
+    # ---- 第 2 步：单独购票 600 条 ----
+    added = 0
+    attempts = 0
+    while added < 600 and attempts < 5000:
+        attempts += 1
+        user = random.choices(users, weights=user_weights, k=1)[0]
+        s = random.choices(screenings, weights=scre_weights, k=1)[0]
+        seats = random.randint(1, 3)
+        # 场次余座不够就换一个
+        if booked[s["key"]] + seats > s["seats_total"]:
+            continue
+        booked[s["key"]] += seats
+        movie = s["movie"]
+        show_time = s["start_time"]
+        offset = (show_time - NOW).days
+
+        if offset < 0 or show_time < NOW:
+            status = random.choices(["已结束", "已取消"], weights=[85, 15], k=1)[0]
+        else:
+            status = random.choices(["已预约", "已取消"], weights=[90, 10], k=1)[0]
+        created_at = show_time - timedelta(days=random.randint(1, 15))
+
+        rows.append({
+            "user": user, "screening": s, "party": None,
+            "seats": seats,
+            "total_price": round(movie["price"] * seats, 2),
+            "status": status,
+            "created_at": created_at,
+            "_watched": show_time < NOW and status == "已结束",
+        })
+        added += 1
+    return rows
+
+
+# ============================================================
+# 【区域八】生成评分数据
 # ============================================================
 def gen_ratings(users, movies, reservations):
     """
     评分来源分两部分：
-      A. 已完成观影的预约 → 75% 概率留下评分（看过的人大多会评分）；
+      A. 已结束观影的预约 → 75% 概率留下评分（看过的人大多会评分）；
       B. 部分活跃用户对没约过的电影直接评分（现实中也存在'云评分'）。
     每部电影有一个隐藏质量分 q ∈ [5,9.5]，用户评分 = 以 q 为中心的正态波动并裁剪到 1~10，
     于是不同电影会自然形成'高分口碑片'和'低分烂片'，平均分统计才有区分度。
@@ -249,20 +417,21 @@ def gen_ratings(users, movies, reservations):
     rated = set()          # 记录已评分的 (用户, 电影) 组合 —— 数据库有联合唯一约束，不能重复
     rows = []
 
-    # -------- A. 从"已完成"的预约里长出评分 --------
+    # -------- A. 从"已结束"的预约里长出评分 --------
     for r in reservations:
         if not r["_watched"] or random.random() > 0.75:
             continue
-        if (r["username"], r["title"]) in rated:
+        if (r["user"]["username"], r["screening"]["movie"]["title"]) in rated:
             continue  # 该用户已评过这部（模拟数据里同一用户可能多次预约同一部）
-        rated.add((r["username"], r["title"]))
+        rated.add((r["user"]["username"], r["screening"]["movie"]["title"]))
+        title = r["screening"]["movie"]["title"]
         # 正态波动：均值=电影质量分，标准差 1.3，裁剪到 [1,10] 并取整
-        score = int(max(1, min(10, round(random.gauss(quality[r["title"]], 1.3)))))
+        score = int(max(1, min(10, round(random.gauss(quality[title], 1.3)))))
         rows.append({
-            "username": r["username"], "title": r["title"], "score": score,
+            "username": r["user"]["username"], "title": title, "score": score,
             "comment": comment_for(score),
             # 评分时间 = 观影之后 0~72 小时
-            "created_at": r["show_time"] + timedelta(hours=random.uniform(2, 72)),
+            "created_at": r["screening"]["start_time"] + timedelta(hours=random.uniform(2, 72)),
         })
 
     # -------- B. 活跃用户的"云评分"补充 --------
@@ -286,7 +455,7 @@ def gen_ratings(users, movies, reservations):
 
 
 # ============================================================
-# 【区域七】主流程：清空旧数据 → 灌入新数据 → 打印报告
+# 【区域九】主流程：清空旧数据 → 灌入新数据 → 打印报告
 # ============================================================
 def main():
     print(f"[seed] 随机种子 = {args.seed}，开始生成模拟数据 ...")
@@ -299,10 +468,9 @@ def main():
     # 顺序必须先子表后父表，否则外键约束会报错
     if not args.keep:
         cur.execute("SET FOREIGN_KEY_CHECKS = 0")   # 临时关闭外键检查，TRUNCATE 更省事
-        cur.execute("TRUNCATE TABLE `rating`")
-        cur.execute("TRUNCATE TABLE `reservation`")
-        cur.execute("TRUNCATE TABLE `user`")
-        cur.execute("TRUNCATE TABLE `movie`")
+        for t in ("rating", "reservation", "party", "seat", "screening", "room",
+                  "cinema", "user", "movie"):
+            cur.execute(f"TRUNCATE TABLE `{t}`")
         cur.execute("SET FOREIGN_KEY_CHECKS = 1")
         print("[seed] 已清空旧数据")
 
@@ -310,9 +478,9 @@ def main():
     movies = gen_movies()
     cur.executemany(
         """INSERT INTO movie (title, genre, duration, release_date, price, director,
-                               description, poster_color)
+                               description, poster_color, poster)
            VALUES (%(title)s, %(genre)s, %(duration)s, %(release_date)s, %(price)s,
-                   %(director)s, %(description)s, %(poster_color)s)""",
+                   %(director)s, %(description)s, %(poster_color)s, %(poster)s)""",
         movies,
     )
 
@@ -324,52 +492,168 @@ def main():
         users,
     )
 
-    # ---- 第 4 步：建"用户名→ID / 片名→ID"映射，预约评分只存数字外键 ----
+    # ---- 第 4 步：生成并插入影城 / 影厅 ----
+    cinema_rows, room_rows = gen_cinemas()
+    cur.executemany(
+        "INSERT INTO cinema (name, address, district) "
+        "VALUES (%(name)s, %(address)s, %(district)s)", cinema_rows)
+    cur.execute("SELECT id, name FROM cinema")
+    cid_of = {name: cid for cid, name in cur.fetchall()}
+    for r in room_rows:
+        r["cinema_id"] = cid_of[r.pop("cinema_name")]
+    cur.executemany(
+        "INSERT INTO room (cinema_id, name, seats_total) "
+        "VALUES (%(cinema_id)s, %(name)s, %(seats_total)s)", room_rows)
+    # 座位图跟着影厅走：按厅名找回生成好的布局（同布局的厅共享一张图）
+    layout_of = {r["name"]: r["layout"] for r in room_rows}
+    # ---- 第 5 步：建各类 ID 映射，后续生成只存数字外键 ----
     cur.execute("SELECT id, username FROM `user`")
     uid_of = {name: uid for uid, name in cur.fetchall()}
     cur.execute("SELECT id, title FROM `movie`")
     mid_of = {title: mid for mid, title in cur.fetchall()}
+    cur.execute("SELECT id, name FROM room")
+    room_of = {name: rid for rid, name in cur.fetchall()}
 
-    # ---- 第 5 步：生成并插入预约 ----
-    reservations = gen_reservations(users, movies)
-    res_rows = [{
-        "user_id": uid_of[r["username"]],
-        "movie_id": mid_of[r["title"]],
-        "show_time": r["show_time"],
-        "seats": r["seats"],
-        "total_price": r["total_price"],
-        "status": r["status"],
-        "created_at": r["created_at"],
-    } for r in reservations]
+    # ---- 第 6 步：生成并插入场次（按热度排片）----
+    movie_heat = {m["title"]: random.randint(1, 10) for m in movies}
+    movie_of = {m["title"]: m for m in movies}
+    for m in movies:  # 回填电影自增 id，后续外键/排片都要用
+        m["id"] = mid_of[m["title"]]
+    screenings = gen_screenings({"rooms": room_rows}, movies, movie_heat)
+    for s in screenings:
+        s["movie"] = movie_of[s["title"]]
+        s["room_id"] = room_of[s["room_name"]]
+        s["layout"] = layout_of[s["room_name"]]      # 影厅的座位图（场次共用）
+        s["key"] = (s["room_id"], s["start_time"])   # 场次唯一键（反查用）
     cur.executemany(
-        """INSERT INTO reservation (user_id, movie_id, show_time, seats, total_price,
-                                    status, created_at)
-           VALUES (%(user_id)s, %(movie_id)s, %(show_time)s, %(seats)s,
-                   %(total_price)s, %(status)s, %(created_at)s)""",
-        res_rows,
+        """INSERT INTO screening (movie_id, room_id, start_time, seats_total, room_max)
+           VALUES (%s,%s,%s,%s,%s)""",
+        [(s["movie"]["id"], s["room_id"], s["start_time"], s["seats_total"], s["room_max"])
+         for s in screenings],
+    )
+    # 自增 id 是连续分配的：从第一条的 lastrowid 开始按插入顺序对应回去
+    base_id = cur.lastrowid
+    for i, s in enumerate(screenings):
+        s["id"] = base_id + i
+
+    # ---- 第 7 步：生成并插入拼片房间（只开在未来场次上）----
+    future = [s for s in screenings if s["start_time"] > NOW]
+    parties = gen_parties(future, users, movie_heat)
+    scre_by_key = {s["key"]: s for s in screenings}
+    for p in parties:
+        p["screening"] = scre_by_key[p["scre_key"]]
+        cur.execute(
+            "INSERT INTO party (screening_id, token, created_at) "
+            "VALUES (%s,%s,%s)",
+            (p["screening"]["id"], p["token"], p["created_at"]))
+        p["id"] = cur.lastrowid
+
+    # ---- 第 8 步：生成并插入预约（挂场次；拼片成员挂房间）----
+    # 拼片房间按场次分组，供 gen_reservations 先占座
+    parties_by_scre = {}
+    for p in parties:
+        parties_by_scre.setdefault(p["scre_key"], []).append(p)
+    # gen_parties 已保证一个场次最多一个房间，这里压平成列表传进去
+    reservations = gen_reservations(users, movies, screenings,
+                                    [p for ps in parties_by_scre.values() for p in ps])
+    cur.executemany(
+        """INSERT INTO reservation (user_id, movie_id, screening_id, party_id,
+                                    show_time, seats, total_price, status, created_at)
+           VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
+        [(uid_of[r["user"]["username"]], r["screening"]["movie"]["id"],
+          r["screening"]["id"], r["party"]["id"] if r["party"] else None,
+          r["screening"]["start_time"], r["seats"], r["total_price"],
+          r["status"], r["created_at"])
+         for r in reservations],
     )
 
-    # ---- 第 6 步：生成并插入评分 ----
+    # ---- 第 9 步：生成每个场次的座位图（布局取自影厅，排数/宽度/过道各厅不同）----
+    # 座位行一次性全量灌入：一个场次几十到几百行，几百个场次共几十万行，批量插也很快
+    cur.executemany(
+        "INSERT INTO seat (screening_id, row_no, col_no) VALUES (%s,%s,%s)",
+        [(s["id"], r, c) for s in screenings for (r, c) in s["layout"]])
+
+    # ---- 第 10 步：按座位图锁座 —— 有效预约的每条记录随机挑未占座位锁成'售' ----
+    # 随机未占 = 座位图上零星散落的已售座
+    # 每场次只查一次座位 id，分配时按排/座号排序后随机抽样（避免逐座查库）
+    cur.execute("SELECT screening_id, id, row_no, col_no FROM seat "
+                "ORDER BY screening_id, row_no, col_no")
+    free_by_scre = {}
+    for sid, seat_id, _, _ in cur.fetchall():
+        free_by_scre.setdefault(sid, []).append(seat_id)
+    cur.execute("SELECT screening_id, id, seats FROM reservation "
+                "WHERE status <> '已取消'")
+    active = [list(x) for x in cur.fetchall()]
+    random.shuffle(active)
+    lock_sql = "UPDATE seat SET status='售', reservation_id=%s WHERE id=%s"
+    locked = 0
+    for sid, res_id, n in active:
+        pool = free_by_scre.get(sid) or []
+        if len(pool) < n:      # 余座不够（正常不会发生）就跳过这条预约
+            continue
+        chosen = random.sample(pool, n)
+        cur.executemany(lock_sql, [(res_id, seat_id) for seat_id in chosen])
+        free_by_scre[sid] = [x for x in pool if x not in set(chosen)]
+        locked += n
+    print(f"[seed] 座位锁定完成：共锁 {locked} 座")
+
+    # ---- 第 10.5 步：给未来场次随机撒一批"已被别人买走"的座（不挂预约）----
+    # 不撒的话未来场次几乎全空，选座图看不到竞争感；热门片场次卖得更满
+    cur.execute("SELECT id, movie_id FROM screening WHERE start_time > %s", (NOW,))
+    future_ids = {sid: mid for sid, mid in cur.fetchall()}
+    heat_of = {m["id"]: movie_heat[m["title"]] for m in movies}
+    ghost_total = 0
+    for sid in future_ids:
+        pool = free_by_scre.get(sid) or []
+        if not pool:
+            continue
+        # 售出比例随热度走：冷门片 10%~30%，热门片 40%~85%
+        h = heat_of.get(future_ids[sid], 5)
+        ratio = random.uniform(0.10, 0.30) if h <= 4 else random.uniform(0.40, 0.85)
+        n = min(len(pool), int(len(pool) * ratio))
+        if n <= 0:
+            continue
+        chosen = random.sample(pool, n)
+        # reservation_id 留 NULL：这些座不属于任何预约，取消预约不会误释放
+        cur.executemany("UPDATE seat SET status='售' WHERE id=%s",
+                        [(x,) for x in chosen])
+        free_by_scre[sid] = [x for x in pool if x not in set(chosen)]
+        ghost_total += n
+    print(f"[seed] 未来场次随机已售：共 {ghost_total} 座")
+
+    # ---- 第 11 步：回填 seats_booked（= 已售座位数，与座位图一致）----
+    cur.execute(
+        """UPDATE screening s LEFT JOIN (
+               SELECT screening_id, COUNT(*) AS n FROM seat
+               WHERE status='售' GROUP BY screening_id) x
+           ON x.screening_id = s.id
+           SET s.seats_booked = COALESCE(x.n, 0)""")
+
+    # ---- 第 12 步：生成并插入评分 ----
     ratings = gen_ratings(users, movies, reservations)
-    rate_rows = [{
-        "user_id": uid_of[r["username"]],
-        "movie_id": mid_of[r["title"]],
-        "score": r["score"],
-        "comment": r["comment"],
-        "created_at": r["created_at"],
-    } for r in ratings]
     cur.executemany(
         """INSERT INTO rating (user_id, movie_id, score, comment, created_at)
-           VALUES (%(user_id)s, %(movie_id)s, %(score)s, %(comment)s, %(created_at)s)""",
-        rate_rows,
+           VALUES (%s,%s,%s,%s,%s)""",
+        [(uid_of[r["username"]], mid_of[r["title"]], r["score"], r["comment"],
+          r["created_at"]) for r in ratings],
     )
 
-    # ---- 第 7 步：打印数据报告（验证数据分布是否符合预期）----
-    cur.execute("SELECT COUNT(*) FROM movie");    n_movie = cur.fetchone()[0]
-    cur.execute("SELECT COUNT(*) FROM `user`");   n_user = cur.fetchone()[0]
-    cur.execute("SELECT COUNT(*) FROM reservation"); n_res = cur.fetchone()[0]
-    cur.execute("SELECT COUNT(*) FROM rating");   n_rate = cur.fetchone()[0]
-    print(f"[seed] 完成！电影 {n_movie} 部 | 用户 {n_user} 个 | 预约 {n_res} 条 | 评分 {n_rate} 条")
+    # ---- 第 11 步：打印数据报告（验证数据分布是否符合预期）----
+    report = []
+    for label, sql in [
+        ("电影", "SELECT COUNT(*) FROM movie"),
+        ("用户", "SELECT COUNT(*) FROM `user`"),
+        ("影城", "SELECT COUNT(*) FROM cinema"),
+        ("影厅", "SELECT COUNT(*) FROM room"),
+        ("场次", "SELECT COUNT(*) FROM screening"),
+        ("拼片房间", "SELECT COUNT(*) FROM party"),
+        ("预约", "SELECT COUNT(*) FROM reservation"),
+        ("座位", "SELECT COUNT(*) FROM seat"),
+        ("评分", "SELECT COUNT(*) FROM rating"),
+    ]:
+        cur.execute(sql)
+        report.append(f"{label} {cur.fetchone()[0]}")
+    print("[seed] 完成！" + " | ".join(report))
 
     # 预约量 Top5 —— 直观展示"热度不均"是否生效
     cur.execute("""SELECT m.title, COUNT(*) AS c FROM reservation r

@@ -11,6 +11,7 @@ dependencies = [
     "flask-cors>=6.0.5",
     "pymysql>=1.2.4",
     "python-dotenv>=1.2.4",
+    "qrcode>=8.2",
 ]
 
 [project.scripts]

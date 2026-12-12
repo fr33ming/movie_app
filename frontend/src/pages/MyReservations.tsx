@@ -1,23 +1,21 @@
 /**
  * MyReservations.tsx —— 我的预约页
- * =====================================
- * 展示当前登录用户的所有预约记录，按场次时间倒序。
- * 每条记录根据状态渲染不同操作：
- *   已预约 → [标记完成] [取消预约]
- *   已完成 → [去评分]（跳到详情页评分区）
- *   已取消 → 无操作
  */
 import { useCallback, useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { api } from '../api'
+import { api, BASE_URL } from '../api'
 import { useToast } from '../toast'
 import type { Reservation } from '../types'
 
-/** 状态 → 徽章样式映射 */
 const STATUS_CHIP: Record<string, string> = {
   '已预约': 'chip-blue',
-  '已完成': 'chip-green',
+  '已结束': 'chip-green',
   '已取消': 'chip-red',
+}
+
+// 已预约但开场时间已过 = 放映已结束，展示时归为“已结束”
+function statusOf(r: Reservation) {
+  return r.status === '已预约' && new Date(r.show_time) < new Date() ? '已结束' : r.status
 }
 
 export default function MyReservations() {
@@ -30,51 +28,50 @@ export default function MyReservations() {
   }, [])
   useEffect(fetchList, [fetchList])
 
-  /** 取消预约：只允许"已预约"状态；成功后刷新列表 */
   async function cancel(id: number) {
     if (!confirm('确定取消这场预约吗？')) return
     try {
       await api(`/reservations/${id}/cancel`, 'PUT')
       toast('已取消预约')
       fetchList()
-    } catch (err: any) {
-      toast(err.message, 'error')
+    } catch (e: any) {
+      toast(e.message, 'error')
     }
   }
 
-  /** 标记完成：模拟"看完电影"，完成后可去评分 */
-  async function complete(id: number) {
-    try {
-      await api(`/reservations/${id}/complete`, 'PUT')
-      toast('已标记完成，记得评分哦 ⭐')
-      fetchList()
-    } catch (err: any) {
-      toast(err.message, 'error')
+  // 统一入口：拼片记录直接进房间页，其余进预约详情页
+  function openRes(r: Reservation) {
+    if (r.party_id && statusOf(r) === '已预约') {
+      api<{ token: string }>(`/party/${r.party_id}`)
+        .then(d => navigate(`/party/${d.token}`))
+        .catch(() => toast('房间已不存在，请在详情页查看', 'error'))
+      return
     }
+    navigate(`/my/${r.id}`)
   }
 
   return (
     <div>
       <h1 className="page-title">我的预约</h1>
-      <p className="page-desc">共 {list.length} 条记录（已完成的观影会进入你的推荐画像）</p>
+      <p className="page-desc">共 {list.length} 条记录（已结束的观影会进入你的推荐画像）</p>
 
-      {list.length === 0 && <div className="empty">还没有预约记录，去电影广场逛逛吧 🍿</div>}
+      {list.length === 0 && <div className="empty">还没有预约记录，去电影广场逛逛吧</div>}
 
       <div className="flex flex-col gap-3.5">
         {list.map(r => (
-          <div className="flex items-center gap-4 rounded-lg border border-slate-800 bg-slate-900 px-4.5 py-3.5" key={r.id}>
-            {/* 迷你海报 */}
+          <div className="flex cursor-pointer items-center gap-4 rounded-lg border border-slate-800 bg-slate-900 px-4.5 py-3.5 hover:border-slate-600"
+            key={r.id} onClick={() => openRes(r)}>
             <div
-              className="relative flex h-[72px] w-[54px] shrink-0 items-end justify-center overflow-hidden rounded-md pb-1 text-[10px] text-white/85"
+              className="relative flex h-18 w-13.5 shrink-0 items-end justify-center overflow-hidden rounded-md pb-1 text-[10px] text-white/85"
               style={{ background: r.poster_color }}
             >
               <img
-                src={`/fig/${r.title}.png`}
+                src={`${BASE_URL}/movies/${r.movie_id}/poster`}
                 alt={r.title}
                 className="absolute inset-0 h-full w-full object-cover"
+                onError={e => (e.currentTarget.style.display = 'none')}
               />
-              {/* 底部微渐变，保证小字可读 */}
-              <div className="absolute inset-0 bg-gradient-to-t from-black/70 to-transparent" />
+              <div className="absolute inset-0 bg-black/30" />
               <span className="relative">{r.genre}</span>
             </div>
 
@@ -82,8 +79,10 @@ export default function MyReservations() {
               <div className="mb-1 text-base font-bold">{r.title}</div>
               <div className="flex flex-wrap gap-4 text-[13px] text-slate-400">
                 <span>场次：<b className="text-slate-100">{r.show_time}</b></span>
+                <span>{r.cinema_name} · {r.room_name}</span>
                 <span>{r.seats} 张票</span>
-                <span className={`chip ${STATUS_CHIP[r.status]}`}>{r.status}</span>
+                <span className={`chip ${STATUS_CHIP[statusOf(r)]}`}>{statusOf(r)}</span>
+                {r.party_id && <span className="chip chip-gold">拼片</span>}
               </div>
             </div>
 
@@ -92,14 +91,11 @@ export default function MyReservations() {
               <div className="muted">下单 {r.created_at}</div>
             </div>
 
-            <div className="ml-2 flex flex-col gap-2">
-              {r.status === '已预约' && (
-                <>
-                  <button className="btn btn-sm btn-primary" onClick={() => complete(r.id)}>标记完成</button>
-                  <button className="btn btn-sm btn-danger" onClick={() => cancel(r.id)}>取消预约</button>
-                </>
+            <div className="ml-2 flex flex-col gap-2" onClick={e => e.stopPropagation()}>
+              {statusOf(r) === '已预约' && (
+                <button className="btn btn-sm btn-danger" onClick={() => cancel(r.id)}>取消预约</button>
               )}
-              {r.status === '已完成' && (
+              {statusOf(r) === '已结束' && (
                 <button className="btn btn-sm btn-primary"
                   onClick={() => navigate(`/movie/${r.movie_id}`)}>去评分</button>
               )}

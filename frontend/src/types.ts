@@ -23,7 +23,7 @@ export interface Movie {
   price: number          // 票价（元）
   director: string
   description: string
-  poster_color: string   // 海报主题色（十六进制），前端用来画渐变海报
+  poster_color: string   // 海报主题色（十六进制）
   res_count: number      // 有效预约量（来自视图）
   avg_score: number      // 平均评分 0~10（来自视图）
   rating_count: number   // 评分人数
@@ -45,16 +45,81 @@ export interface Rating {
 /** 一条预约记录（"我的预约"页用） */
 export interface Reservation {
   id: number
+  screening_id: number     // 购买的场次
+  party_id: number | null  // 所属拼片房间，null=单独购票
   show_time: string      // 场次时间
   seats: number          // 票数
   total_price: number    // 消费总额
-  status: '已预约' | '已完成' | '已取消'
+  status: '已预约' | '已结束' | '已取消'
   created_at: string
   movie_id: number
   title: string
   genre: string
   poster_color: string
   duration: number
+  cinema_name: string    // 影城名
+  room_name: string      // 影厅名
+}
+
+/** 一个未开演的场次 */
+export interface Screening {
+  id: number
+  movie_id: number
+  start_time: string
+  seats_total: number
+  seats_booked: number
+  room_max: number       // 房间最多人数（0=不限，按座位数兑底）
+  seats_left: number
+  cinema_id: number
+  cinema_name: string
+  room_name: string
+}
+
+/** 场次座位图（选座购票用） */
+export interface Seat {
+  row: number          // 排号（1 起）
+  col: number          // 座位号（1 起，跳号处即过道）
+  status: '空' | '售'
+  mine: boolean        // 是否当前用户自己买的座
+  party_by: string | null  // 拼片房间队友昵称（拼片上下文才返回，tooltip 用）
+}
+
+export interface SeatMap {
+  screening_id: number
+  rows: number         // 总排数
+  cols: number         // 每排最大座位号（渲染宽度，跳号处留过道）
+  seats: Seat[]
+}
+
+/** 拼片房间的成员（= 挂在房间里的预约） */
+export interface PartyMember {
+  id: number
+  seats: number
+  total_price: number
+  nickname: string
+  username: string
+}
+
+/** 拼片房间详情（房间页/加入落地页用） */
+export interface PartyDetail {
+  id: number
+  token: string          // 分享令牌（邀请链接唯一标识）
+  created_at: string
+  screening_id: number
+  active: boolean        // 房间是否有效：场次未开演 = true（后端实时推导，无落库状态）
+  screening: Screening & { title: string; price: number; poster_color: string }
+  members: PartyMember[]
+  seats_booked: number
+}
+
+/** 我参与的拼片（“我的预约”页用） */
+export interface MyParty {
+  id: number
+  token: string
+  start_time: string
+  title: string
+  cinema_name: string
+  room_name: string
 }
 
 /** 热度分析页 · 总览指标 */

@@ -8,7 +8,7 @@
  */
 
 // 后端服务地址：Flask 默认监听的 5000 端口
-const BASE_URL = 'http://127.0.0.1:5000/api'
+export const BASE_URL = 'http://127.0.0.1:5000/api'
 
 /** token 存在 localStorage 里的键名（登录后写入，登出时删除） */
 export const TOKEN_KEY = 'movie_token'
