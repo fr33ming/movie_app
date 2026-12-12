@@ -8,11 +8,6 @@ import { useAuth } from '../auth'
 import { useToast } from '../toast'
 import type { Movie, Rating, Screening } from '../types'
 
-function dayLabel(iso: string): string {
-  const [, m, d] = iso.split('-')
-  return `${Number(m)}月${Number(d)}日`
-}
-
 export default function MovieDetail() {
   const { id } = useParams()
   const { user } = useAuth()
@@ -69,24 +64,39 @@ export default function MovieDetail() {
       toast('这部电影暂无未来场次', 'error')
       return
     }
-    try {
-      if (party) {
-        // 发起拼片：先只开房间占 1 座，每人进场后再自己选人数
+    if (party) {
+      // 发起拼片：只开邀请入口，不占座；买完票回来点“用我的票加入”
+      try {
         const data = await api<{ party_id: number; token: string }>(
-          '/party', 'POST', { screening_id: screeningId, seats: 1 })
-        toast('拼片房间已创建，把邀请链接发给好友吧')
-        navigate(`/party/${data.party_id}`)
-      } else {
-        const data = await api<{ total_price: number }>('/reservations', 'POST', {
+          '/party', 'POST', { screening_id: screeningId })
+        toast('拼片房间已创建，买票后即可加入，把邀请链接发给好友吧')
+        navigate('/checkout', { state: {
+          join_token: data.token,
+          join_party_id: data.party_id,
           screening_id: screeningId,
-          seats,
-        })
-        toast(`预约成功！消费 ¥${data.total_price}`)
-        fetchDetail()
+          title: movie!.title,
+          start_time: current!.start_time,
+          cinema_name: current!.cinema_name,
+          room_name: current!.room_name,
+          price: movie!.price,
+          seats: 1,
+        } })
+      } catch (err: any) {
+        toast(err.message, 'error')
       }
-    } catch (err: any) {
-      toast(err.message, 'error')
+      return
     }
+    // 单人购票：先去假支付页，在那里才真正下单
+    const mv = movie!, cur_scre = current!
+    navigate('/checkout', { state: {
+      screening_id: screeningId,
+      title: mv.title,
+      start_time: cur_scre.start_time,
+      cinema_name: cur_scre.cinema_name,
+      room_name: cur_scre.room_name,
+      price: mv.price,
+      seats,
+    } })
   }
 
   async function handleRate() {

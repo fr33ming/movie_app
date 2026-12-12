@@ -24,6 +24,7 @@ import Recommend from './pages/Recommend'
 import Admin from './pages/Admin'
 import PartyDetail from './pages/PartyDetail'
 import JoinParty from './pages/JoinParty'
+import Checkout from './pages/Checkout'
 
 /** 登录保护组件：children 只有登录后才能看到；kind='admin' 时额外校验角色 */
 function RequireAuth({ children, kind }: { children: React.ReactNode; kind?: 'admin' }) {
@@ -60,6 +61,7 @@ export default function App() {
             {/* ---- 登录后才可访问 ---- */}
             <Route path="/recommend" element={<RequireAuth><Layout><Recommend /></Layout></RequireAuth>} />
             <Route path="/my" element={<RequireAuth><Layout><MyReservations /></Layout></RequireAuth>} />
+            <Route path="/checkout" element={<RequireAuth><Layout><Checkout /></Layout></RequireAuth>} />
             <Route path="/party/:id" element={<RequireAuth><Layout><PartyDetail /></Layout></RequireAuth>} />
             {/* ---- 仅管理员可访问 ---- */}
             <Route path="/admin" element={<RequireAuth kind="admin"><Layout><Admin /></Layout></RequireAuth>} />

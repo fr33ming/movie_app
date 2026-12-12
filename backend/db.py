@@ -149,19 +149,16 @@ CREATE TABLE IF NOT EXISTS `screening` (
 """
 
 # 6) 拼片房间表 ----------------------------------------------
-# 一个房间挂在"一个场次"上：发起人选好场次开出房间，拿到一条专属邀请链接；
-# 别人点链接（或扫二维码打开链接）即可加入。房间成员不另建表，
-# 就是 reservation 里 party_id = 本房间 的那些购票记录。
+# 一个房间挂在"一个场次"上，只是一条邀请入口：任何成员开出房间都拿得到链接，
+# 没有房主概念。成员不另建表，就是 reservation 里 party_id = 本房间 的购票记录；
+# 房间也没有 status——是否有效实时看：场次未开演 = 有效，人退光 = 行已删（邀请自动失效）。
 _CREATE_PARTY_SQL = """
 CREATE TABLE IF NOT EXISTS `party` (
     `id`           INT AUTO_INCREMENT PRIMARY KEY COMMENT '房间ID',
     `screening_id` INT         NOT NULL COMMENT '拼的场次',
     `token`        VARCHAR(32) NOT NULL UNIQUE COMMENT '分享令牌（只走邀请链接，扫码/点开即加入）',
-    `owner_id`     INT         NOT NULL COMMENT '发起人（房主）',
-    `status`       VARCHAR(10) NOT NULL DEFAULT '招募中' COMMENT '状态：招募中/已解散',
     `created_at`   DATETIME    NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '开房时间',
-    CONSTRAINT fk_party_scre  FOREIGN KEY (`screening_id`) REFERENCES `screening`(`id`) ON DELETE CASCADE,
-    CONSTRAINT fk_party_owner FOREIGN KEY (`owner_id`)     REFERENCES `user`(`id`)      ON DELETE CASCADE,
+    CONSTRAINT fk_party_scre FOREIGN KEY (`screening_id`) REFERENCES `screening`(`id`) ON DELETE CASCADE,
     INDEX idx_party_scre (`screening_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='拼片房间表';
 """

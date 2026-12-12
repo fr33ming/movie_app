@@ -80,7 +80,6 @@ export interface PartyMember {
   id: number
   seats: number
   total_price: number
-  status: string
   nickname: string
   username: string
 }
@@ -89,25 +88,22 @@ export interface PartyMember {
 export interface PartyDetail {
   id: number
   token: string          // 分享令牌（邀请链接唯一标识）
-  status: '招募中' | '已解散'
   created_at: string
   screening_id: number
-  owner_nickname: string
+  active: boolean        // 房间是否有效：场次未开演 = true（后端实时推导，无落库状态）
   screening: Screening & { title: string; price: number; poster_color: string }
   members: PartyMember[]
   seats_booked: number
 }
 
-/** 我参与的拼片（"我的预约"页用） */
+/** 我参与的拼片（“我的预约”页用） */
 export interface MyParty {
   id: number
   token: string
-  status: string
   start_time: string
   title: string
   cinema_name: string
   room_name: string
-  is_owner: number
 }
 
 /** 热度分析页 · 总览指标 */

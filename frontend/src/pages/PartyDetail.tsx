@@ -2,7 +2,7 @@
  * PartyDetail.tsx —— 拼片房间详情页
  */
 import { useCallback, useEffect, useState } from 'react'
-import { useNavigate, useParams } from 'react-router-dom'
+import { Link, useNavigate, useParams } from 'react-router-dom'
 import { api, getUser, BASE_URL } from '../api'
 import { useToast } from '../toast'
 import type { PartyDetail as Party } from '../types'
@@ -14,7 +14,6 @@ export default function PartyDetail() {
   const me = getUser()
 
   const [party, setParty] = useState<Party | null>(null)
-  const [seats, setSeats] = useState(1)
   const [editing, setEditing] = useState<number | null>(null)  // 正在改人数的预约 id
   const [editSeats, setEditSeats] = useState(1)
 
@@ -44,8 +43,8 @@ export default function PartyDetail() {
       return
     }
     try {
-      await api('/party/join', 'POST', { token: party!.token, seats })
-      toast('已加入拼片')
+      await api('/party/join', 'POST', { token: party!.token })
+      toast('已用你的票加入拼片')
       fetchParty()
     } catch (err: any) {
       toast(err.message, 'error')
@@ -63,16 +62,27 @@ export default function PartyDetail() {
     }
   }
 
+  // 购票前查一下：我在该场次是否已有未入团的票，有就能直接“用票加入”
+  const [myTicket, setMyTicket] = useState<{ id: number; seats: number } | null>(null)
+  const joinable = !!party && party.active &&
+    !party.members.some(m => m.username === me?.username)
+  const myScreeningId = party?.screening?.id ?? null
+  useEffect(() => {
+    if (!joinable || myScreeningId == null) return
+    api<any[]>('/reservations/my').then(list => {
+      const t = list.find((r: any) => r.screening_id === myScreeningId &&
+        r.status === '已预约' && !r.party_id)
+      if (t) setMyTicket({ id: t.id, seats: t.seats })
+    }).catch(() => {})
+  }, [joinable, myScreeningId])
+
   if (!party) return <div className="loading"><span className="spinner" /><span className="ml-2 align-middle">加载中…</span></div>
 
   const scre = party.screening
   const left = scre ? scre.seats_total - party.seats_booked : 0
-  const roomMax = scre ? (scre.room_max || scre.seats_total) : 0
-  // 房间可再约人数 = 取 余座 与 房间人数上限剩余 中较小者
-  const canJoin = Math.max(0, Math.min(left, roomMax ? roomMax - party.seats_booked : left))
-  const joinable = party.status === '招募中' && !party.members.some(m => m.username === me?.username)
   const myRes = party.members.find(m => m.username === me?.username)
   // 改人数时可到的上限：余座 + 自己现有座位，再受 room_max 约束
+  const roomMax = scre ? (scre.room_max || scre.seats_total) : 0
   const editLimit = Math.max(1, Math.min(left + (myRes?.seats || 0),
     roomMax ? roomMax - (party.seats_booked - (myRes?.seats || 0)) : Infinity))
 
@@ -98,8 +108,7 @@ export default function PartyDetail() {
             <span>余 <b className="text-emerald-400">{left}</b> / {scre?.seats_total} 座</span>
           </div>
           <div className="mt-2 flex items-center gap-2 text-[13px]">
-            <span className={`chip ${party.status === '招募中' ? 'chip-green' : 'chip-red'}`}>{party.status}</span>
-            <span className="muted">房主：{party.owner_nickname}</span>
+            {!party.active && <span className="chip chip-red">已开演</span>}
           </div>
         </div>
       </div>
@@ -122,7 +131,6 @@ export default function PartyDetail() {
             <div className="flex items-center gap-3 rounded-md border border-slate-800 bg-slate-900 px-4 py-3" key={m.id}>
               <span className="avatar">{m.nickname.slice(0, 1)}</span>
               <b>{m.nickname}</b>
-              {m.username === party.members[0]?.username && <span className="chip chip-gold">房主</span>}
               {m.username === me?.username && <span className="chip chip-blue">我</span>}
               <span className="muted ml-auto">
                 {editing === m.id ? (
@@ -137,7 +145,7 @@ export default function PartyDetail() {
                   <>{m.seats} 人 · ¥{m.total_price}</>
                 )}
               </span>
-              {editing !== m.id && m.username === me?.username && party.status === '招募中' && (
+              {editing !== m.id && m.username === me?.username && party.active && (
                 <button className="btn btn-sm" onClick={() => { setEditing(m.id); setEditSeats(m.seats) }}>改人数</button>
               )}
             </div>
@@ -146,19 +154,29 @@ export default function PartyDetail() {
       </div>
 
       {joinable && (
-        <div className="flex flex-wrap items-end gap-3.5 rounded-lg border border-slate-800 bg-slate-900 p-4.5">
-          <div className="field">
-            <input type="number" min={1} max={canJoin || 1} value={seats}
-              onChange={e => setSeats(Math.max(1, Math.min(canJoin || 1, Number(e.target.value) || 1)))} />
-            （ ¥{((scre?.price || 0) * seats).toFixed(0)}）
-          </div>
-          <button className="btn btn-primary" onClick={handleJoin}>加入拼片</button>
+        <div className="flex flex-wrap items-center gap-3.5 rounded-lg border border-slate-800 bg-slate-900 p-4.5">
+          {myTicket ? (
+            <>
+              <span className="text-sm text-slate-400">
+                你已有一张该场次的票（{myTicket.seats} 张），加入后这张票算进房间
+              </span>
+              <button className="btn btn-primary" onClick={handleJoin}>用我的票加入</button>
+            </>
+          ) : (
+            <>
+              <span className="text-sm text-slate-400">加入拼片需要先购买该场次的电影票</span>
+              <Link className="btn btn-primary"
+                to={`/movie/${scre?.movie_id}?screening=${scre?.id}`}>
+                先去购票
+              </Link>
+            </>
+          )}
         </div>
       )}
-      {!joinable && myRes && party.status === '招募中' && (
+      {!joinable && myRes && party.active && (
         <div className="empty">你已在房间里，可在“我的预约”里查看</div>
       )}
-      {party.status !== '招募中' && <div className="empty">该房间已解散</div>}
+      {!party.active && <div className="empty">该场次已开演，房间已结束</div>}
     </div>
   )
 }

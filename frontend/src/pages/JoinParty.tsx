@@ -1,5 +1,7 @@
 /**
  * JoinParty.tsx —— 拼片加入落地页
+ * 加入 = 把已购的票转移进房间：没票先去 checkout 购票（带 join_token），
+ * 支付成功自动入团；已有票直接"用票加入"。
  */
 import { useEffect, useState } from 'react'
 import { Link, useNavigate, useSearchParams } from 'react-router-dom'
@@ -15,7 +17,8 @@ export default function JoinParty() {
 
   const [party, setParty] = useState<Party | null>(null)
   const [error, setError] = useState('')
-  const [seats, setSeats] = useState(1)
+  const [myTicket, setMyTicket] = useState<{ id: number; seats: number } | null>(null)
+  const loggedIn = !!getUser()
 
   useEffect(() => {
     if (!code) { setError('链接缺少邀请标识'); return }
@@ -25,18 +28,43 @@ export default function JoinParty() {
       .catch((err: any) => setError(err.message))
   }, [code])
 
+  // 登录后查：我在该场次是否已有未入团的票
+  const screId = party?.screening?.id ?? null
+  useEffect(() => {
+    if (!loggedIn || screId == null) return
+    api<any[]>('/reservations/my').then(list => {
+      const t = list.find((r: any) => r.screening_id === screId &&
+        r.status === '已预约' && !r.party_id)
+      if (t) setMyTicket({ id: t.id, seats: t.seats })
+    }).catch(() => {})
+  }, [loggedIn, screId])
+
   async function handleJoin() {
-    if (!getUser()) {
-      navigate('/login', { state: { from: `/join?token=${code}` } })
-      return
-    }
     try {
-      await api('/party/join', 'POST', { token: code, seats })
-      toast('已加入拼片')
+      await api('/party/join', 'POST', { token: code })
+      toast('已用你的票加入拼片')
       navigate(`/party/${party!.id}`)
     } catch (err: any) {
       toast(err.message, 'error')
     }
+  }
+
+  function goCheckout() {
+    if (!loggedIn) {
+      navigate('/login', { state: { from: `/join?token=${code}` } })
+      return
+    }
+    navigate('/checkout', { state: {
+      join_token: code,
+      join_party_id: party!.id,
+      screening_id: screId,
+      title: scre!.title,
+      start_time: scre!.start_time,
+      cinema_name: scre!.cinema_name,
+      room_name: scre!.room_name,
+      price: scre!.price,
+      seats: 1,
+    } })
   }
 
   if (error) {
@@ -51,9 +79,6 @@ export default function JoinParty() {
 
   const scre = party.screening
   const left = scre.seats_total - party.seats_booked
-  const roomMax = scre.room_max || scre.seats_total
-  // 房间可再约人数 = 取 余座 与 房间人数上限剩余 中较小者
-  const canJoin = Math.max(0, Math.min(left, roomMax ? roomMax - party.seats_booked : left))
   const inRoom = party.members.some(m => m.username === getUser()?.username)
 
   return (
@@ -65,24 +90,36 @@ export default function JoinParty() {
           {scre?.start_time} {scre?.cinema_name} · {scre?.room_name}
         </div>
         <div className="text-[13px] text-slate-500">
-          发起人：{party.owner_nickname} 成员 {party.members.length} 人 · 余 {left} 座
+          成员 {party.members.length} 人 · 余 {left} 座
         </div>
-        <div className="mt-3">
-          <span className={`chip ${party.status === '招募中' ? 'chip-green' : 'chip-red'}`}>{party.status}</span>
-        </div>
+        {!party.active && (
+          <div className="mt-3">
+            <span className="chip chip-red">已开演</span>
+          </div>
+        )}
       </div>
 
-      {party.status === '招募中' && !inRoom ? (
-        <div className="flex flex-wrap items-end justify-center gap-3.5 rounded-lg border border-slate-800 bg-slate-900 p-4.5">
-          <div className="field">人数
-            <input type="number" min={1} max={canJoin || 1} value={seats}
-              onChange={e => setSeats(Math.max(1, Math.min(canJoin || 1, Number(e.target.value) || 1)))} />
-          </div>
-          <button className="btn btn-primary" onClick={handleJoin}>确认加入</button>
+      {party.active && !inRoom ? (
+        <div className="flex flex-col items-center gap-3 rounded-lg border border-slate-800 bg-slate-900 p-4.5">
+          {loggedIn && myTicket ? (
+            <>
+              <span className="text-sm text-slate-400">
+                你已有一张该场次的票（{myTicket.seats} 张），加入后这张票算进房间
+              </span>
+              <button className="btn btn-primary" onClick={handleJoin}>用我的票加入</button>
+            </>
+          ) : (
+            <>
+              <span className="text-sm text-slate-400">加入拼片需要先购买该场次的电影票</span>
+              <button className="btn btn-primary" onClick={goCheckout}>
+                购票并加入（¥{(scre?.price || 0).toFixed(0)} / 人）
+              </button>
+            </>
+          )}
         </div>
       ) : (
         <div className="empty">
-          {party.status !== '招募中' ? '该房间已解散' : '你已加入该房间'}
+          {party.active ? '你已加入该房间' : '该场次已开演，房间已结束'}
           <Link to={`/party/${party.id}`} className="btn btn-sm ml-2">查看房间详情</Link>
         </div>
       )}

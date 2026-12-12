@@ -5,7 +5,7 @@ seed.py —— 批量模拟数据生成脚本（灌测试数据用）
 课程项目没有真实业务数据，因此用 Python 的 random 库"造"一批符合业务逻辑的假数据：
   电影 40 部 | 用户 32 个（含 1 个管理员 + 1 个演示账号）
   影城 6 家 | 影厅约 20 个 | 场次数百条
-  拼片房间约 10 个（含未来场次的"招募中"房间）
+  拼片房间约 10 个（都开在未来场次的场次上）
   预约记录约 600 条（全部挂在真实场次上）| 评分记录约 450 条
 
 数据不是完全均匀乱造的，而是带了三条"业务规律"，让统计图表和推荐算法有东西可学：
@@ -275,10 +275,10 @@ def gen_party_token():
 
 def gen_parties(future_screenings, users, movie_heat):
     """
-    约 10 个拼片房间，都开在未来 1~7 天的场次上，状态全部"招募中"。
-    房主从活跃用户里抽；热门片的场次更可能被人开团（按热度加权抽样）。
+    约 10 个拼片房间，都开在未来 1~7 天的场次上。
+    没有房主概念：成员名单在 gen_reservations 里才定，这里只管开房间发 token。
+    热门片的场次更可能被人开团（按热度加权抽样）。
     """
-    active = [u for u in users if u["activity"] >= 3]
     # 候选场次按热度加权：给每个场次补上电影热度权重
     pool = []
     for s in future_screenings:
@@ -298,7 +298,6 @@ def gen_parties(future_screenings, users, movie_heat):
         tokens.add(token)
         rows.append({
             "scre_key": s["key"], "token": token,
-            "owner": random.choice(active),
             "created_at": NOW - timedelta(days=random.randint(0, 5),
                                           hours=random.randint(0, 20)),
         })
@@ -320,23 +319,19 @@ def gen_reservations(users, movies, screenings, parties_by_scre):
     scre_weights = [movie_heat[s["title"]] for s in screenings]
     booked = {s["key"]: 0 for s in screenings}   # 每场次已占座位数，防止超过总座位
 
-    # ---- 第 1 步：先把拼片房间的成员安排进场次（房主 + 1~3 个成员）----
+    # ---- 第 1 步：先把拼片房间的成员安排进场次（随机 1~4 人，无房主之分）----
     party_rows = []
     for p in parties_by_scre:
         s = p["screening"]
-        owner_seats = random.randint(1, 2)
-        if booked[s["key"]] + owner_seats > s["seats_total"]:
-            continue
-        booked[s["key"]] += owner_seats
-        members = [(p["owner"], owner_seats)]
-        # 随机拉 1~3 个非房主用户加入（同一房间不能重复）
-        candidates = [u for u in users if u["username"] != p["owner"]["username"]]
-        for u in random.sample(candidates, k=random.randint(1, 3)):
+        members = []
+        for u in random.sample(users, k=random.randint(1, 4)):
             seats = random.randint(1, 2)
             if booked[s["key"]] + seats > s["seats_total"]:
                 continue
             booked[s["key"]] += seats
             members.append((u, seats))
+        if not members:  # 座位不够，房间空着也没意义
+            continue
         for (u, seats) in members:
             party_rows.append({
                 "user": u, "screening": s, "party": p,
@@ -522,10 +517,9 @@ def main():
     for p in parties:
         p["screening"] = scre_by_key[p["scre_key"]]
         cur.execute(
-            "INSERT INTO party (screening_id, token, owner_id, status, created_at) "
-            "VALUES (%s,%s,%s,'招募中',%s)",
-            (p["screening"]["id"], p["token"],
-             uid_of[p["owner"]["username"]], p["created_at"]))
+            "INSERT INTO party (screening_id, token, created_at) "
+            "VALUES (%s,%s,%s)",
+            (p["screening"]["id"], p["token"], p["created_at"]))
         p["id"] = cur.lastrowid
 
     # ---- 第 8 步：生成并插入预约（挂场次；拼片成员挂房间）----
