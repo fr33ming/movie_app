@@ -75,6 +75,22 @@ export interface Screening {
   room_name: string
 }
 
+/** 场次座位图（选座购票用） */
+export interface Seat {
+  row: number          // 排号（1 起）
+  col: number          // 座位号（1 起，跳号处即过道）
+  status: '空' | '售'
+  mine: boolean        // 是否当前用户自己买的座
+  party_by: string | null  // 拼片房间队友昵称（拼片上下文才返回，tooltip 用）
+}
+
+export interface SeatMap {
+  screening_id: number
+  rows: number         // 总排数
+  cols: number         // 每排最大座位号（渲染宽度，跳号处留过道）
+  seats: Seat[]
+}
+
 /** 拼片房间的成员（= 挂在房间里的预约） */
 export interface PartyMember {
   id: number

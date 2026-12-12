@@ -215,10 +215,35 @@ CINEMAS = [
      [("激光厅", 180), ("2号厅", 90), ("3号厅", 90)]),
 ]
 # 普通厅 80~150 座，特殊厅固定：IMAX/4DX/激光厅 200~300，VIP/艺术厅 40~60
+# （座位总数 = 下面生成的座位图实际行数，seed 后回填 room.seats_total）
 SEAT_RANGE_BY_NAME = {
     "IMAX厅": (220, 300), "4DX厅": (120, 160), "激光厅": (180, 240),
     "VIP厅": (40, 60), "艺术厅": (40, 60),
 }
+
+
+def gen_seat_layout(name: str):
+    """
+    生成影厅座位图：返回 [(row_no, col_no), ...]，不是规则矩形：
+      - 排数不同：IMAX/激光厅 12~14 排，普通厅 7~10 排，VIP/艺术厅 4~5 排
+      - 梯形看台：后排比前排宽 2~6 个座，座位逐排递增
+      - 过道：中间留 1 个空位（col_no 跳号，前端按空位渲染过道）
+    """
+    if name in ("IMAX厅", "激光厅"):
+        rows, front = random.randint(12, 14), random.randint(8, 12)
+    elif name in ("VIP厅", "艺术厅"):
+        rows, front = random.randint(4, 5), random.randint(4, 6)
+    else:
+        rows, front = random.randint(7, 10), random.randint(6, 10)
+    widen = random.choice([2, 4, 6])            # 后排比前排宽几个座
+    layout = []
+    for r in range(1, rows + 1):
+        cap = front + round((r - 1) / max(rows - 1, 1) * widen)  # 第 r 排容量
+        for c in range(1, cap + 1):
+            if c == cap // 2 + 1:               # 过道：跳过中间一个号
+                continue
+            layout.append((r, c))
+    return layout
 
 # 每厅每天的固定开场时刻（4 场/天）
 SHOW_SLOTS = [(10, 30), (13, 30), (16, 30), (19, 30)]
@@ -230,10 +255,11 @@ def gen_cinemas():
     for name, addr, district, halls in CINEMAS:
         cinema_rows.append({"name": name, "address": addr, "district": district})
         for hall, room_max in halls:
-            lo, hi = SEAT_RANGE_BY_NAME.get(hall, (80, 150))
+            layout = gen_seat_layout(hall)
             room_rows.append({"cinema_name": name, "name": hall,
                               "room_max": room_max,
-                              "seats_total": random.randint(lo // 10, hi // 10) * 10})
+                              "seats_total": len(layout),
+                              "layout": layout})
     return cinema_rows, room_rows
 
 
@@ -445,8 +471,8 @@ def main():
     # 顺序必须先子表后父表，否则外键约束会报错
     if not args.keep:
         cur.execute("SET FOREIGN_KEY_CHECKS = 0")   # 临时关闭外键检查，TRUNCATE 更省事
-        for t in ("rating", "reservation", "party", "screening", "room", "cinema",
-                  "user", "movie"):
+        for t in ("rating", "reservation", "party", "seat", "screening", "room",
+                  "cinema", "user", "movie"):
             cur.execute(f"TRUNCATE TABLE `{t}`")
         cur.execute("SET FOREIGN_KEY_CHECKS = 1")
         print("[seed] 已清空旧数据")
@@ -481,13 +507,15 @@ def main():
     cur.executemany(
         "INSERT INTO room (cinema_id, name, seats_total) "
         "VALUES (%(cinema_id)s, %(name)s, %(seats_total)s)", room_rows)
+    # 座位图跟着影厅走：按厅名找回生成好的布局（同布局的厅共享一张图）
+    layout_of = {r["name"]: r["layout"] for r in room_rows}
     # ---- 第 5 步：建各类 ID 映射，后续生成只存数字外键 ----
     cur.execute("SELECT id, username FROM `user`")
     uid_of = {name: uid for uid, name in cur.fetchall()}
     cur.execute("SELECT id, title FROM `movie`")
     mid_of = {title: mid for mid, title in cur.fetchall()}
-    cur.execute("SELECT id, name, seats_total FROM room")
-    room_of = {name: (rid, seats) for rid, name, seats in cur.fetchall()}
+    cur.execute("SELECT id, name FROM room")
+    room_of = {name: rid for rid, name in cur.fetchall()}
 
     # ---- 第 6 步：生成并插入场次（按热度排片）----
     movie_heat = {m["title"]: random.randint(1, 10) for m in movies}
@@ -497,7 +525,8 @@ def main():
     screenings = gen_screenings({"rooms": room_rows}, movies, movie_heat)
     for s in screenings:
         s["movie"] = movie_of[s["title"]]
-        s["room_id"] = room_of[s["room_name"]][0]
+        s["room_id"] = room_of[s["room_name"]]
+        s["layout"] = layout_of[s["room_name"]]      # 影厅的座位图（场次共用）
         s["key"] = (s["room_id"], s["start_time"])   # 场次唯一键（反查用）
     cur.executemany(
         """INSERT INTO screening (movie_id, room_id, start_time, seats_total, room_max)
@@ -541,15 +570,69 @@ def main():
          for r in reservations],
     )
 
-    # ---- 第 9 步：回填每场次的 seats_booked（= 有效预约占座数）----
+    # ---- 第 9 步：生成每个场次的座位图（布局取自影厅，排数/宽度/过道各厅不同）----
+    # 座位行一次性全量灌入：一个场次几十到几百行，几百个场次共几十万行，批量插也很快
+    cur.executemany(
+        "INSERT INTO seat (screening_id, row_no, col_no) VALUES (%s,%s,%s)",
+        [(s["id"], r, c) for s in screenings for (r, c) in s["layout"]])
+
+    # ---- 第 10 步：按座位图锁座 —— 有效预约的每条记录随机挑未占座位锁成'售' ----
+    # 随机未占 = 座位图上零星散落的已售座
+    # 每场次只查一次座位 id，分配时按排/座号排序后随机抽样（避免逐座查库）
+    cur.execute("SELECT screening_id, id, row_no, col_no FROM seat "
+                "ORDER BY screening_id, row_no, col_no")
+    free_by_scre = {}
+    for sid, seat_id, _, _ in cur.fetchall():
+        free_by_scre.setdefault(sid, []).append(seat_id)
+    cur.execute("SELECT screening_id, id, seats FROM reservation "
+                "WHERE status <> '已取消'")
+    active = [list(x) for x in cur.fetchall()]
+    random.shuffle(active)
+    lock_sql = "UPDATE seat SET status='售', reservation_id=%s WHERE id=%s"
+    locked = 0
+    for sid, res_id, n in active:
+        pool = free_by_scre.get(sid) or []
+        if len(pool) < n:      # 余座不够（正常不会发生）就跳过这条预约
+            continue
+        chosen = random.sample(pool, n)
+        cur.executemany(lock_sql, [(res_id, seat_id) for seat_id in chosen])
+        free_by_scre[sid] = [x for x in pool if x not in set(chosen)]
+        locked += n
+    print(f"[seed] 座位锁定完成：共锁 {locked} 座")
+
+    # ---- 第 10.5 步：给未来场次随机撒一批"已被别人买走"的座（不挂预约）----
+    # 不撒的话未来场次几乎全空，选座图看不到竞争感；热门片场次卖得更满
+    cur.execute("SELECT id, movie_id FROM screening WHERE start_time > %s", (NOW,))
+    future_ids = {sid: mid for sid, mid in cur.fetchall()}
+    heat_of = {m["id"]: movie_heat[m["title"]] for m in movies}
+    ghost_total = 0
+    for sid in future_ids:
+        pool = free_by_scre.get(sid) or []
+        if not pool:
+            continue
+        # 售出比例随热度走：冷门片 10%~30%，热门片 40%~85%
+        h = heat_of.get(future_ids[sid], 5)
+        ratio = random.uniform(0.10, 0.30) if h <= 4 else random.uniform(0.40, 0.85)
+        n = min(len(pool), int(len(pool) * ratio))
+        if n <= 0:
+            continue
+        chosen = random.sample(pool, n)
+        # reservation_id 留 NULL：这些座不属于任何预约，取消预约不会误释放
+        cur.executemany("UPDATE seat SET status='售' WHERE id=%s",
+                        [(x,) for x in chosen])
+        free_by_scre[sid] = [x for x in pool if x not in set(chosen)]
+        ghost_total += n
+    print(f"[seed] 未来场次随机已售：共 {ghost_total} 座")
+
+    # ---- 第 11 步：回填 seats_booked（= 已售座位数，与座位图一致）----
     cur.execute(
         """UPDATE screening s LEFT JOIN (
-               SELECT screening_id, SUM(seats) AS n FROM reservation
-               WHERE status <> '已取消' GROUP BY screening_id) x
+               SELECT screening_id, COUNT(*) AS n FROM seat
+               WHERE status='售' GROUP BY screening_id) x
            ON x.screening_id = s.id
            SET s.seats_booked = COALESCE(x.n, 0)""")
 
-    # ---- 第 10 步：生成并插入评分 ----
+    # ---- 第 12 步：生成并插入评分 ----
     ratings = gen_ratings(users, movies, reservations)
     cur.executemany(
         """INSERT INTO rating (user_id, movie_id, score, comment, created_at)
@@ -568,6 +651,7 @@ def main():
         ("场次", "SELECT COUNT(*) FROM screening"),
         ("拼片房间", "SELECT COUNT(*) FROM party"),
         ("预约", "SELECT COUNT(*) FROM reservation"),
+        ("座位", "SELECT COUNT(*) FROM seat"),
         ("评分", "SELECT COUNT(*) FROM rating"),
     ]:
         cur.execute(sql)

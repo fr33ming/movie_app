@@ -479,6 +479,13 @@ def reservation_create():
         return fail(f"该场次房间最多 {room_max} 人")
 
     # 并发守卫：同一用户的并发请求在这里排队，杜绝双击产生的重复预约
+    # 选座购票：前端必须传选中的座位行 id 列表，数量与票数一致
+    try:
+        seat_ids = [int(x) for x in (body.get("seat_ids") or [])]
+        assert len(seat_ids) == seats and len(set(seat_ids)) == seats
+    except (ValueError, TypeError, AssertionError):
+        return fail("请选择与票数一致的座位")
+
     with _user_lock(g.user["id"]):
         dup = query("SELECT id FROM reservation "
                     "WHERE user_id=%s AND screening_id=%s AND status='已预约'",
@@ -488,7 +495,15 @@ def reservation_create():
         total_price = round(scre["price"] * seats, 2)  # 消费金额：服务端权威计算
 
         def _book(cur):
-            # 防超卖的关键：把"余座够不够"写进 WHERE，由数据库原子判定
+            # 防超卖的关键：把"座位还是空"写进 UPDATE 的 WHERE，由数据库原子判定；
+            # 影响行数 < 选中数 = 有座位被人抢先，整体回滚
+            fmt = ",".join(["%s"] * len(seat_ids))
+            cur.execute(
+                f"""UPDATE seat SET status='售' WHERE screening_id=%s
+                    AND id IN ({fmt}) AND status='空'""",
+                (scre["id"], *seat_ids))
+            if cur.rowcount != len(seat_ids):
+                raise RuntimeError("所选座位已被占用，请重新选座")
             cur.execute(
                 """UPDATE screening SET seats_booked = seats_booked + %s
                    WHERE id = %s AND seats_total - seats_booked >= %s""",
@@ -501,7 +516,12 @@ def reservation_create():
                    VALUES (%s,%s,%s,NULL,%s,%s,%s,'已预约')""",
                 (g.user["id"], scre["movie_id"], scre["id"],
                  scre["start_time"], seats, total_price))
-            return cur.lastrowid
+            res_id = cur.lastrowid
+            # 把锁住的座位挂到预约上（取消/改人数时按预约ID释放）
+            cur.execute(f"UPDATE seat SET reservation_id=%s "
+                        f"WHERE screening_id=%s AND id IN ({fmt})",
+                        (res_id, scre["id"], *seat_ids))
+            return res_id
 
         try:
             new_id = transaction(_book)
@@ -533,9 +553,9 @@ def reservation_my():
 def reservation_update_seats(res_id):
     """
     修改预约人数（拼片房间内加入后改自己那份）：
-      改人数 = 先放掉旧座位、再按新人数重新占座，
-      防超卖校验（余座 + room_max）不通过就整体回滚。
+      减人：释放多余的座位（保留前排的）；加人：前端传新选的座位 id。
       减到 0 = 退房：预约置已取消，成员清空时房间自动删除。
+      人数上限 room_max 校验不通过就整体回滚。
     """
     body = request.get_json(silent=True) or {}
     try:
@@ -543,6 +563,18 @@ def reservation_update_seats(res_id):
         assert seats >= 0
     except (ValueError, AssertionError):
         return fail("人数格式不正确（0~N）")
+    new_seat_ids = []   # 本次新选的座位 id（必须当前为空），事务里锁座用
+    drop_seat_ids = []  # 本次要取消的旧座 id（必须属于本预约），事务里释放用
+    if body.get("seat_ids"):
+        try:
+            new_seat_ids = [int(x) for x in body["seat_ids"]]
+        except (ValueError, TypeError):
+            return fail("座位格式不正确")
+    if body.get("drop_seat_ids"):
+        try:
+            drop_seat_ids = [int(x) for x in body["drop_seat_ids"]]
+        except (ValueError, TypeError):
+            return fail("取消座位格式不正确")
 
     with _user_lock(g.user["id"]):
         res = query("SELECT * FROM reservation "
@@ -571,13 +603,49 @@ def reservation_update_seats(res_id):
                     if cur.fetchone()[0] == 0:
                         cur.execute("DELETE FROM party WHERE id=%s", (res["party_id"],))
                 return 0
-            # 释放旧座位，再按新人数重新占（同一条带条件 UPDATE 合并）
+            # 查我当前占的座位（按排号、座位号排序）
+            cur.execute("SELECT id, row_no, col_no FROM seat "
+                        "WHERE reservation_id=%s AND screening_id=%s "
+                        "ORDER BY row_no, col_no", (res_id, scre["id"]))
+            mine = cur.fetchall()
+            mine_ids = {x[0] for x in mine}
+            # drop_seat_ids：本次取消的旧座（必须属于本预约）
+            drop_ids = [i for i in drop_seat_ids if i in mine_ids]
+            # seat_ids：本次新选的座（不属于旧座的才算新座）
+            add_ids = [i for i in new_seat_ids if i not in mine_ids]
+            # 最终座位 = 旧座 - 取消 + 新选；seats 参数必须与之一致
+            final_seats = len(mine) - len(drop_ids) + len(add_ids)
+            if final_seats != seats:
+                raise RuntimeError(f"座位数与人数不符（应为 {len(mine) - len(drop_ids)}"
+                                   f"~{len(mine) - len(drop_ids) + len(add_ids)} 座）")
+            if add_ids:
+                # 新座位必须属于本场次且当前为空
+                fmt = ",".join(["%s"] * len(add_ids))
+                cur.execute(
+                    f"UPDATE seat SET status='售' WHERE screening_id=%s "
+                    f"AND id IN ({fmt}) AND status='空'",
+                    (scre["id"], *add_ids))
+                if cur.rowcount != len(add_ids):
+                    raise RuntimeError("所选座位已被占用，请重新选座")
+            if drop_ids:
+                dfmt = ",".join(["%s"] * len(drop_ids))
+                cur.execute(
+                    f"UPDATE seat SET status='空', reservation_id=NULL "
+                    f"WHERE id IN ({dfmt})",
+                    tuple(drop_ids))
+            keep = [x for x in mine if x[0] not in set(drop_ids)]
+            # 防超卖兑底：占座总数不得超过影厅座位数
             cur.execute(
-                """UPDATE screening SET seats_booked = seats_booked - %s + %s
-                   WHERE id = %s AND seats_booked - %s + %s <= seats_total""",
-                (res["seats"], seats, scre["id"], res["seats"], seats))
-            if cur.rowcount == 0:
-                raise RuntimeError("余座不足，无法改到这么多人")
+                """UPDATE screening SET seats_booked = seats_booked + %s
+                   WHERE id = %s AND seats_booked + %s <= seats_total""",
+                (len(add_ids), scre["id"], len(add_ids)))
+            if cur.rowcount == 0 and add_ids:
+                raise RuntimeError("余座不足，无法加座")
+            # 把保留 + 新选的座位全部挂到本预约上
+            final_ids = [x[0] for x in keep] + add_ids
+            fmt = ",".join(["%s"] * len(final_ids))
+            cur.execute(f"UPDATE seat SET reservation_id=%s WHERE id IN ({fmt})",
+                        (res_id, *final_ids))
             cur.execute("SELECT price FROM movie WHERE id=%s", (scre["movie_id"],))
             price = cur.fetchone()[0]
             total = round(float(price) * seats, 2)
@@ -626,6 +694,9 @@ def reservation_cancel(res_id):
             if cur.rowcount == 0:
                 raise RuntimeError("gone")
             if scre:
+                # 释放本预约占的座位（旧数据可能没挂预约ID，按排/座号兑底）
+                cur.execute("UPDATE seat SET status='空', reservation_id=NULL "
+                            "WHERE reservation_id=%s", (res_id,))
                 cur.execute(
                     "UPDATE screening SET seats_booked = seats_booked - %s WHERE id = %s",
                     (res["seats"], scre["id"]))
@@ -891,6 +962,70 @@ def cinemas_list():
            FROM cinema c LEFT JOIN room rm ON rm.cinema_id = c.id
            GROUP BY c.id ORDER BY c.district, c.id""")
     return ok(rows)
+
+
+@app.get("/api/screenings/<int:scre_id>/seats")
+def screening_seats(scre_id):
+    """
+    场次的座位图：返回布局（rows 行 × cols 列）+ 每个座位的状态。
+      - 前端按 cols 宽度逐行渲染，座位号跳号处即过道（col_no 在 seed 里跳过中间号）
+      - status：空 / 售；mine=1 表示是当前用户自己买的座（改人数时高亮可释放）
+    只返回未开演的场次；已开演/不存在的场次拒绝（选座购票只面向未来场次）。
+    """
+    scre = _get_screening(scre_id)
+    if not scre:
+        return fail("场次不存在", 404)
+    if scre["start_time"] <= datetime.now():
+        return fail("场次已开演，无法选座")
+    rows = query(
+        "SELECT row_no, col_no, status, reservation_id FROM seat "
+        "WHERE screening_id=%s ORDER BY row_no, col_no", (scre_id,))
+    me = current_user()   # 座位图未登录也能看（只是看不出哪些是自己买的）
+    my_res_ids = {r["id"] for r in query(
+        "SELECT id FROM reservation WHERE user_id=%s AND screening_id=%s "
+        "AND status='已预约'", (me["id"], scre_id))} if me else set()
+    # 拼片房间上下文（带 token 查询）：标出房间其他成员已选的座位，
+    # 并带上队友昵称（前端 tooltip 展示"XX 已选"）
+    token = (request.args.get("token") or "").strip().lower()
+    party_by_res = {}
+    if token:
+        p = query("SELECT id FROM party WHERE token=%s", (token,), one=True)
+        if p:
+            party_by_res = {r["id"]: r["nickname"] for r in query(
+                """SELECT r.id, u.nickname FROM reservation r
+                   JOIN `user` u ON u.id = r.user_id
+                   WHERE r.party_id=%s AND r.status='已预约'""", (p["id"],))}
+    return ok({
+        "screening_id": scre_id,
+        "rows": max((r["row_no"] for r in rows), default=0),
+        "cols": max((r["col_no"] for r in rows), default=0),
+        "seats": [{"row": r["row_no"], "col": r["col_no"], "status": r["status"],
+                   "mine": r["reservation_id"] in my_res_ids,
+                   "party_by": party_by_res.get(r["reservation_id"]) if (
+                       r["reservation_id"] in party_by_res
+                       and r["reservation_id"] not in my_res_ids) else None}
+                  for r in rows],
+    })
+
+
+@app.post("/api/screenings/<int:scre_id>/seat-ids")
+def screening_seat_ids(scre_id):
+    """把前端选中的 (row, col) 换成座位自增 id 列表（座位图接口不暴露 id）。
+    只换 id 不锁座；真正的锁定在购票/改人数事务里带 status='空' 条件执行。"""
+    body = request.get_json(silent=True) or {}
+    try:
+        picks = body.get("seats") or []
+        assert isinstance(picks, list) and picks
+    except (AssertionError, TypeError):
+        return fail("选座列表格式不正确")
+    ids = []
+    for p in picks:
+        row = query("SELECT id FROM seat WHERE screening_id=%s AND row_no=%s AND col_no=%s",
+                    (scre_id, int(p["row"]), int(p["col"])), one=True)
+        if not row:
+            return fail("座位不存在，请刷新重试")
+        ids.append(row["id"])
+    return ok(ids)
 
 
 @app.get("/api/screenings")

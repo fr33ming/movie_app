@@ -62,6 +62,7 @@ export default function PartyDetail() {
       old_seats: curSeats,
       min_seats: 0,
       party_code: code,
+      party_token: code,   // 座位图标出队友已选座 + tooltip 昵称
       title: scre!.title,
       price: scre!.price,
       screenings: [{ ...scre!, seats_left: scre!.seats_total - party!.seats_booked }],
@@ -153,6 +154,7 @@ export default function PartyDetail() {
             <button className="btn btn-primary"
               onClick={() => setOrder({
                 join_token: party!.token,
+                party_token: party!.token,
                 title: scre!.title,
                 price: scre!.price,
                 screenings: [{ ...scre!, seats_left: scre!.seats_total - party!.seats_booked }],

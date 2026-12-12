@@ -9,7 +9,7 @@ db.py —— 数据库基础模块（连接管理 + 建库建表）
      这样无论谁拿到项目，只要 MySQL 能连上，跑一下脚本表结构就齐了。
   3. 提供 reset_db()：整库删掉重建（数据都是 seed 生成的 mock 数据，推倒重来最省事）。
 
-表结构设计（8 张表 + 1 视图）：
+表结构设计（9 张表 + 1 视图）：
   user        用户表      —— 登录账号、密码摘要、昵称、角色
   movie       电影表      —— 片名、类型、时长、票价、导演、简介等
   cinema      影城表      —— mock 的影城（名称/地址/区域）
@@ -18,6 +18,7 @@ db.py —— 数据库基础模块（连接管理 + 建库建表）
   party       拼片房间表   —— 挂在一个场次上，发起人 + 6 位房间码，凭码/链接加入
   reservation 预约表      —— 谁买了哪一场的票、几张、总价、状态；可挂拼片房间
   rating      评分表      —— 用户对电影的打分(1~10)和评论，一人一片一条
+  seat        座位表      —— 每个场次的每个座位一行；选座=锁行，天然防超卖
   v_movie_stats 统计视图  —— 把每部电影的有效预约数/平均分/票房预先聚合好，
                             统计接口直接查视图，SQL 更简洁（也是视图知识点演示）
 """
@@ -148,6 +149,26 @@ CREATE TABLE IF NOT EXISTS `screening` (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='场次表';
 """
 
+# 5.5) 座位表 ------------------------------------------------
+# 一个场次的每个座位一行（seed 建场次时按影厅布局灌入）。
+# 选座购票时把选中行锁成'售'：UPDATE ... WHERE status='空'，
+# 影响行数不足即被人抢先，事务回滚——和带条件 UPDATE 防超卖同一路子。
+# 布局不规则：每排座位数可不同（梯形看台），每排前有独立过道。
+_CREATE_SEAT_SQL = """
+CREATE TABLE IF NOT EXISTS `seat` (
+    `id`        INT AUTO_INCREMENT PRIMARY KEY COMMENT '座位ID',
+    `screening_id` INT      NOT NULL COMMENT '所属场次',
+    `row_no`    INT      NOT NULL COMMENT '排号（1 起，1 为最前排）',
+    `col_no`    INT      NOT NULL COMMENT '座位号（1 起，从左往右）',
+    `status`    VARCHAR(10) NOT NULL DEFAULT '空' COMMENT '状态：空 / 售',
+    `reservation_id` INT NULL COMMENT '售出时挂的预约ID',
+    CONSTRAINT fk_seat_scre FOREIGN KEY (`screening_id`) REFERENCES `screening`(`id`) ON DELETE CASCADE,
+    CONSTRAINT fk_seat_res  FOREIGN KEY (`reservation_id`) REFERENCES `reservation`(`id`) ON DELETE SET NULL,
+    UNIQUE KEY uk_scre_seat (`screening_id`, `row_no`, `col_no`),
+    INDEX idx_seat_scre_status (`screening_id`, `status`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='场次座位表';
+"""
+
 # 6) 拼片房间表 ----------------------------------------------
 # 一个房间挂在"一个场次"上，只是一条邀请入口：任何成员开出房间都拿得到链接，
 # 没有房主概念。成员不另建表，就是 reservation 里 party_id = 本房间 的购票记录；
@@ -268,9 +289,10 @@ def init_db():
         cur.execute(_CREATE_PARTY_SQL)
         cur.execute(_CREATE_RESERVATION_SQL)
         cur.execute(_CREATE_RATING_SQL)
+        cur.execute(_CREATE_SEAT_SQL)
         cur.execute(_CREATE_VIEW_SQL)
     conn.close()
-    print(f"[db] 数据库 {DB_NAME} 初始化完成（8 表 + 1 视图）")
+    print(f"[db] 数据库 {DB_NAME} 初始化完成（9 表 + 1 视图）")
 
 
 def reset_db():
