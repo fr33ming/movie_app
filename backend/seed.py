@@ -29,7 +29,7 @@ seed.py —— 批量模拟数据生成脚本（灌测试数据用）
 import argparse
 import os
 import random
-import string
+import secrets
 from datetime import datetime, timedelta
 
 from db import init_db, get_conn, hash_password
@@ -198,20 +198,21 @@ def gen_users():
 # 【区域五】生成影城 / 影厅 / 场次
 # ============================================================
 # -------- 影城素材：6 家 mock 影城 --------
-# 元组含义：(名称, 地址, 区域, 影厅列表)
+# 元组含义：(名称, 地址, 区域, 影厅列表[(厅名, 房间人数上限), ...])
+# 房间人数上限 room_max：0 = 不限（按影厅座位数兜底）
 CINEMAS = [
     ("万达影城（朝阳大悦城店）", "朝阳区朝阳北路101号", "朝阳区",
-     ["1号厅", "2号厅", "IMAX厅", "VIP厅"]),
+     [("1号厅", 100), ("2号厅", 100), ("IMAX厅", 200), ("VIP厅", 12)]),
     ("万达影城（西单店）", "西城区西单北大街115号", "西城区",
-     ["1号厅", "2号厅", "3号厅"]),
+     [("1号厅", 80), ("2号厅", 80), ("3号厅", 80)]),
     ("百老汇电影中心", "东城区香河园路1号", "东城区",
-     ["1号厅", "艺术厅"]),
+     [("1号厅", 90), ("艺术厅", 20)]),
     ("CGV影城（颐堤港店）", "朝阳区酒仙桥路18号", "朝阳区",
-     ["1号厅", "2号厅", "4DX厅"]),
+     [("1号厅", 100), ("2号厅", 100), ("4DX厅", 60)]),
     ("金逸影城（合生汇店）", "朝阳区西大望路甲22号", "朝阳区",
-     ["1号厅", "2号厅", "3号厅", "4号厅"]),
+     [("1号厅", 90), ("2号厅", 90), ("3号厅", 90), ("4号厅", 90)]),
     ("卢米埃影城（长楹天街店）", "朝阳区常通路3号院", "朝阳区",
-     ["激光厅", "2号厅", "3号厅"]),
+     [("激光厅", 180), ("2号厅", 90), ("3号厅", 90)]),
 ]
 # 普通厅 80~150 座，特殊厅固定：IMAX/4DX/激光厅 200~300，VIP/艺术厅 40~60
 SEAT_RANGE_BY_NAME = {
@@ -228,9 +229,10 @@ def gen_cinemas():
     cinema_rows, room_rows = [], []
     for name, addr, district, halls in CINEMAS:
         cinema_rows.append({"name": name, "address": addr, "district": district})
-        for hall in halls:
+        for hall, room_max in halls:
             lo, hi = SEAT_RANGE_BY_NAME.get(hall, (80, 150))
             room_rows.append({"cinema_name": name, "name": hall,
+                              "room_max": room_max,
                               "seats_total": random.randint(lo // 10, hi // 10) * 10})
     return cinema_rows, room_rows
 
@@ -253,6 +255,7 @@ def gen_screenings(cinemas, movies, movie_heat):
                 rows.append({
                     "cinema_id": room["cinema_id"],
                     "room_name": room["name"],
+                    "room_max": room["room_max"],
                     "title": title,
                     "seats_total": room["seats_total"],
                     "start_time": datetime.combine(date, datetime.min.time()).replace(
@@ -265,11 +268,9 @@ def gen_screenings(cinemas, movies, movie_heat):
 # ============================================================
 # 【区域六】生成拼片房间
 # ============================================================
-def gen_party_code():
-    """6 位房间码：去掉容易误读的 0/O/1/I。"""
-    chars = "".join(c for c in string.ascii_uppercase + string.digits
-                    if c not in "0O1I")
-    return "".join(random.choice(chars) for _ in range(6))
+def gen_party_token():
+    """32 位分享令牌：邀请链接的唯一标识。"""
+    return secrets.token_hex(16)
 
 
 def gen_parties(future_screenings, users, movie_heat):
@@ -282,7 +283,7 @@ def gen_parties(future_screenings, users, movie_heat):
     pool = []
     for s in future_screenings:
         pool.extend([s] * movie_heat[s["title"]])
-    codes, used_scre = set(), set()
+    tokens, used_scre = set(), set()
     rows = []
     attempts = 0
     while len(rows) < 10 and attempts < 200:
@@ -291,12 +292,12 @@ def gen_parties(future_screenings, users, movie_heat):
         if s["key"] in used_scre:
             continue
         used_scre.add(s["key"])
-        code = gen_party_code()
-        while code in codes:
-            code = gen_party_code()
-        codes.add(code)
+        token = gen_party_token()
+        while token in tokens:
+            token = gen_party_token()
+        tokens.add(token)
         rows.append({
-            "scre_key": s["key"], "code": code,
+            "scre_key": s["key"], "token": token,
             "owner": random.choice(active),
             "created_at": NOW - timedelta(days=random.randint(0, 5),
                                           hours=random.randint(0, 20)),
@@ -485,7 +486,6 @@ def main():
     cur.executemany(
         "INSERT INTO room (cinema_id, name, seats_total) "
         "VALUES (%(cinema_id)s, %(name)s, %(seats_total)s)", room_rows)
-
     # ---- 第 5 步：建各类 ID 映射，后续生成只存数字外键 ----
     cur.execute("SELECT id, username FROM `user`")
     uid_of = {name: uid for uid, name in cur.fetchall()}
@@ -505,9 +505,9 @@ def main():
         s["room_id"] = room_of[s["room_name"]][0]
         s["key"] = (s["room_id"], s["start_time"])   # 场次唯一键（反查用）
     cur.executemany(
-        """INSERT INTO screening (movie_id, room_id, start_time, seats_total)
-           VALUES (%s,%s,%s,%s)""",
-        [(s["movie"]["id"], s["room_id"], s["start_time"], s["seats_total"])
+        """INSERT INTO screening (movie_id, room_id, start_time, seats_total, room_max)
+           VALUES (%s,%s,%s,%s,%s)""",
+        [(s["movie"]["id"], s["room_id"], s["start_time"], s["seats_total"], s["room_max"])
          for s in screenings],
     )
     # 自增 id 是连续分配的：从第一条的 lastrowid 开始按插入顺序对应回去
@@ -522,9 +522,9 @@ def main():
     for p in parties:
         p["screening"] = scre_by_key[p["scre_key"]]
         cur.execute(
-            "INSERT INTO party (screening_id, code, owner_id, status, created_at) "
+            "INSERT INTO party (screening_id, token, owner_id, status, created_at) "
             "VALUES (%s,%s,%s,'招募中',%s)",
-            (p["screening"]["id"], p["code"],
+            (p["screening"]["id"], p["token"],
              uid_of[p["owner"]["username"]], p["created_at"]))
         p["id"] = cur.lastrowid
 

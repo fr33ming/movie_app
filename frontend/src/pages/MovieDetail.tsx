@@ -24,7 +24,7 @@ export default function MovieDetail() {
   const [screenings, setScreenings] = useState<Screening[]>([])
 
   const [screeningId, setScreeningId] = useState<number | null>(null)
-  const [seats, setSeats] = useState(2)
+  const [seats, setSeats] = useState(1)
 
   const [myScore, setMyScore] = useState(8)
   const [myComment, setMyComment] = useState('')
@@ -42,12 +42,19 @@ export default function MovieDetail() {
         setScreenings(list)
         setScreeningId(list.length ? list[0].id : null)
       })
-      .catch(() => {})
+      .catch(() => { })
   }, [id])
 
   const current = useMemo(
     () => screenings.find(s => s.id === screeningId) || null,
     [screenings, screeningId])
+
+  const maxSeats = current ? current.seats_left : 0
+  const roomMax = current ? (current.room_max || current.seats_total) : 0
+  const bookLimit = roomMax ? Math.min(maxSeats, roomMax) : maxSeats
+  useEffect(() => {
+    if (bookLimit > 0) setSeats(s => Math.min(Math.max(1, s), bookLimit))
+  }, [bookLimit])
 
   const totalPrice = useMemo(
     () => (movie ? movie.price * seats : 0), [movie, seats])
@@ -64,9 +71,10 @@ export default function MovieDetail() {
     }
     try {
       if (party) {
-        const data = await api<{ party_id: number; code: string }>(
-          '/party', 'POST', { screening_id: screeningId, seats })
-        toast(`拼片房间已创建！房间码 ${data.code}`)
+        // 发起拼片：先只开房间占 1 座，每人进场后再自己选人数
+        const data = await api<{ party_id: number; token: string }>(
+          '/party', 'POST', { screening_id: screeningId, seats: 1 })
+        toast('拼片房间已创建，把邀请链接发给好友吧')
         navigate(`/party/${data.party_id}`)
       } else {
         const data = await api<{ total_price: number }>('/reservations', 'POST', {
@@ -107,9 +115,9 @@ export default function MovieDetail() {
   return (
     <div>
       <div className="grid grid-cols-[320px_1fr] gap-8 max-lg:grid-cols-1">
-        
+
         <div
-          className="relative flex h-[430px] items-end rounded-lg p-5.5 overflow-hidden"
+          className="relative flex h-107.5 items-end rounded-lg p-5.5 overflow-hidden"
           style={{ background: movie.poster_color }}
         >
           <img
@@ -136,34 +144,41 @@ export default function MovieDetail() {
             <br /><br />{movie.description || '暂无简介'}
           </p>
 
-          <div className="flex flex-wrap items-end gap-3.5 rounded-lg border border-slate-800 bg-slate-900 p-4.5">
-            <div className="field">场次（影城 · 影厅 · 时间）
-              {screenings.length === 0
-                ? <span className="muted">暂无未来场次</span>
-                : (
-                  <select value={screeningId ?? ''} onChange={e => setScreeningId(Number(e.target.value))}>
-                    {screenings.map(s => (
-                      <option key={s.id} value={s.id}>
-                        {s.start_time.slice(5, 16)}｜{s.cinema_name} {s.room_name}｜余 {s.seats_left} 座
-                      </option>
-                    ))}
-                  </select>
-                )}
-            </div>
-            <div className="field">票数
-              <input type="number" min={1} max={5} value={seats}
-                onChange={e => setSeats(Math.max(1, Math.min(5, Number(e.target.value) || 1)))} />
-            </div>
-            <div className="field">合计
-              <span><b className="text-xl text-amber-500">¥{totalPrice.toFixed(0)}</b> </span>
-              <button className="btn btn-primary" onClick={() => handleSubmit(false)}>立即预约</button>
-              <button className="btn btn-sm" onClick={() => handleSubmit(true)}>发起拼片</button>
-            </div>
-            {current && (
-              <div className="w-full text-[12px] text-slate-500">
-                {dayLabel(current.start_time.slice(0, 10))} 开场 · {current.cinema_name}（{current.room_name}，共 {current.seats_total} 座，已售 {current.seats_booked}）
+          <div className="flex flex-col gap-3 rounded-lg border border-slate-800 bg-slate-900 p-4.5">
+            <div className="flex flex-wrap items-end justify-between gap-x-6 gap-y-3.5">
+              <div className="flex flex-wrap items-end gap-3.5">
+                <div className="field">场次
+                  {screenings.length === 0
+                    ? <span className="muted">暂无未来场次</span>
+                    : (
+                      <select value={screeningId ?? ''} onChange={e => setScreeningId(Number(e.target.value))}>
+                        {screenings.map(s => (
+                          <option key={s.id} value={s.id}>
+                            {s.cinema_name} {s.start_time.slice(5, 16)}
+                          </option>
+                        ))}
+                      </select>
+                    )}
+                </div>
+                <div className="field">人数
+                  <input type="number" min={1} max={bookLimit || undefined} value={seats}
+                    disabled={screenings.length > 0 && bookLimit <= 0}
+                    onChange={e => setSeats(Math.max(1, Math.min(bookLimit || 999, Number(e.target.value) || 1)))} />
+                </div>
               </div>
-            )}
+              <div className='flex flex-col gap-2'>
+                <div className="field items-end justify-end">
+                  {roomMax > 0 && <span className="muted text-xs">房间最多 {roomMax} 人 · </span>}
+                  <b className="text-xl leading-none text-amber-500">¥{totalPrice.toFixed(0)}</b>
+                </div>
+                <div className="flex items-center gap-2.5">
+                  <button className="btn btn-primary" disabled={screenings.length > 0 && bookLimit <= 0}
+                    onClick={() => handleSubmit(false)}>立即预约</button>
+                  <button className="btn btn-sm" disabled={screenings.length > 0 && bookLimit <= 0}
+                    onClick={() => handleSubmit(true)}>发起拼片</button>
+                </div>
+              </div>
+            </div>
           </div>
         </div>
       </div>

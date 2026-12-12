@@ -15,7 +15,8 @@ export default function PartyDetail() {
 
   const [party, setParty] = useState<Party | null>(null)
   const [seats, setSeats] = useState(1)
-  const [copied, setCopied] = useState(false)
+  const [editing, setEditing] = useState<number | null>(null)  // 正在改人数的预约 id
+  const [editSeats, setEditSeats] = useState(1)
 
   const fetchParty = useCallback(() => {
     api<Party>(`/party/${id}`)
@@ -24,15 +25,15 @@ export default function PartyDetail() {
   }, [id, toast])
   useEffect(fetchParty, [fetchParty])
 
-  const shareUrl = party ? `${location.origin}/join?code=${party.code}` : ''
+  const shareUrl = party ? `${location.origin}/join?token=${party.token}` : ''
+  const qrSrc = shareUrl ? `${BASE_URL}/qrcode?url=${encodeURIComponent(shareUrl)}` : ''
 
-  async function copyShare() {
+  async function copyLink() {
     try {
-      await navigator.clipboard.writeText(`${party!.code}（${shareUrl}）`)
-      setCopied(true)
-      setTimeout(() => setCopied(false), 1500)
+      await navigator.clipboard.writeText(shareUrl)
+      toast('复制成功！')
     } catch {
-      toast('复制失败，请手动选择文本', 'error')
+      toast('复制失败', 'error')
     }
   }
 
@@ -43,8 +44,19 @@ export default function PartyDetail() {
       return
     }
     try {
-      await api('/party/join', 'POST', { code: party!.code, seats })
+      await api('/party/join', 'POST', { token: party!.token, seats })
       toast('已加入拼片')
+      fetchParty()
+    } catch (err: any) {
+      toast(err.message, 'error')
+    }
+  }
+
+  async function handleUpdateSeats(resId: number) {
+    try {
+      await api(`/reservations/${resId}/seats`, 'PUT', { seats: editSeats })
+      toast('人数已修改')
+      setEditing(null)
       fetchParty()
     } catch (err: any) {
       toast(err.message, 'error')
@@ -55,14 +67,21 @@ export default function PartyDetail() {
 
   const scre = party.screening
   const left = scre ? scre.seats_total - party.seats_booked : 0
+  const roomMax = scre ? (scre.room_max || scre.seats_total) : 0
+  // 房间可再约人数 = 取 余座 与 房间人数上限剩余 中较小者
+  const canJoin = Math.max(0, Math.min(left, roomMax ? roomMax - party.seats_booked : left))
   const joinable = party.status === '招募中' && !party.members.some(m => m.username === me?.username)
+  const myRes = party.members.find(m => m.username === me?.username)
+  // 改人数时可到的上限：余座 + 自己现有座位，再受 room_max 约束
+  const editLimit = Math.max(1, Math.min(left + (myRes?.seats || 0),
+    roomMax ? roomMax - (party.seats_booked - (myRes?.seats || 0)) : Infinity))
 
   return (
     <div className="mx-auto flex max-w-3xl flex-col gap-5">
       <h1 className="page-title">拼片房间</h1>
 
       <div className="flex items-center gap-4 rounded-lg border border-slate-800 bg-slate-900 p-5">
-        <div className="relative flex h-[92px] w-[68px] shrink-0 items-end justify-center overflow-hidden rounded-md pb-1.5 text-[11px] text-white/85"
+        <div className="relative flex h-23 w-17 shrink-0 items-end justify-center overflow-hidden rounded-md pb-1.5 text-[11px] text-white/85"
           style={{ background: scre?.poster_color || '#333' }}>
           <img src={`${BASE_URL}/movies/${party.screening?.movie_id}/poster`}
             alt={scre?.title}
@@ -86,16 +105,14 @@ export default function PartyDetail() {
       </div>
 
       <div className="rounded-lg border border-amber-900/50 bg-amber-950/30 p-5">
-        <div className="mb-2 text-sm font-bold text-amber-400">邀好友拼片（把链接或房间码发给 TA，点开即可加入）</div>
-        <div className="flex flex-wrap items-center gap-3">
-          <span className="rounded-md bg-slate-950 px-4 py-2 font-mono text-2xl tracking-[0.3em] text-amber-300">
-            {party.code}
-          </span>
-          <button className="btn btn-sm" onClick={copyShare}>
-            {copied ? '已复制' : '复制房间码和链接'}
+        <div className="mb-3 text-sm font-bold text-amber-400">邀好友拼片（复制链接或扫码，点开即可加入）</div>
+        <div className="flex flex-col flex-wrap items-center gap-5">
+          <img src={qrSrc} alt="邀请二维码" width={140} height={140}
+            className="rounded-md bg-white p-2" />
+          <button className="btn btn-sm self-center" onClick={copyLink}>
+            复制邀请链接
           </button>
         </div>
-        <div className="mt-2 break-all text-[12px] text-slate-500">{shareUrl}</div>
       </div>
 
       <div>
@@ -106,7 +123,23 @@ export default function PartyDetail() {
               <span className="avatar">{m.nickname.slice(0, 1)}</span>
               <b>{m.nickname}</b>
               {m.username === party.members[0]?.username && <span className="chip chip-gold">房主</span>}
-              <span className="muted ml-auto">{m.seats} 张 · ¥{m.total_price}</span>
+              {m.username === me?.username && <span className="chip chip-blue">我</span>}
+              <span className="muted ml-auto">
+                {editing === m.id ? (
+                  <span className="flex items-center gap-2">
+                    <input type="number" className="w-16" min={1} max={editLimit} value={editSeats}
+                      onChange={e => setEditSeats(Math.max(1, Math.min(editLimit, Number(e.target.value) || 1)))} />
+                    人（约 ¥{((scre?.price || 0) * editSeats).toFixed(0)}）
+                    <button className="btn btn-sm btn-primary" onClick={() => handleUpdateSeats(m.id)}>保存</button>
+                    <button className="btn btn-sm btn-ghost" onClick={() => setEditing(null)}>取消</button>
+                  </span>
+                ) : (
+                  <>{m.seats} 人 · ¥{m.total_price}</>
+                )}
+              </span>
+              {editing !== m.id && m.username === me?.username && party.status === '招募中' && (
+                <button className="btn btn-sm" onClick={() => { setEditing(m.id); setEditSeats(m.seats) }}>改人数</button>
+              )}
             </div>
           ))}
         </div>
@@ -114,19 +147,16 @@ export default function PartyDetail() {
 
       {joinable && (
         <div className="flex flex-wrap items-end gap-3.5 rounded-lg border border-slate-800 bg-slate-900 p-4.5">
-          <div className="field">我要买
-            <input type="number" min={1} max={5} value={seats}
-              onChange={e => setSeats(Math.max(1, Math.min(5, Number(e.target.value) || 1)))} />
-            张（约 ¥{((scre?.price || 0) * seats).toFixed(0)}）
+          <div className="field">
+            <input type="number" min={1} max={canJoin || 1} value={seats}
+              onChange={e => setSeats(Math.max(1, Math.min(canJoin || 1, Number(e.target.value) || 1)))} />
+            （ ¥{((scre?.price || 0) * seats).toFixed(0)}）
           </div>
           <button className="btn btn-primary" onClick={handleJoin}>加入拼片</button>
-          {party.members.some(m => m.username === me?.username) && (
-            <span className="muted">你已在房间里</span>
-          )}
         </div>
       )}
-      {!joinable && party.status === '招募中' && (
-        <div className="empty">你已加入该房间，可在“我的预约”里查看</div>
+      {!joinable && myRes && party.status === '招募中' && (
+        <div className="empty">你已在房间里，可在“我的预约”里查看</div>
       )}
       {party.status !== '招募中' && <div className="empty">该房间已解散</div>}
     </div>

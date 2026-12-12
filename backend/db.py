@@ -138,6 +138,7 @@ CREATE TABLE IF NOT EXISTS `screening` (
     `movie_id`     INT      NOT NULL COMMENT '放映的电影',
     `room_id`      INT      NOT NULL COMMENT '放映的影厅',
     `start_time`   DATETIME NOT NULL COMMENT '开场时间',
+    `room_max`     INT      NOT NULL DEFAULT 0 COMMENT '房间最多人数（0=不限，按影厅座位数）',
     `seats_total`  INT      NOT NULL COMMENT '总座位数（取自影厅）',
     `seats_booked` INT      NOT NULL DEFAULT 0 COMMENT '已售座位数',
     CONSTRAINT fk_scre_movie FOREIGN KEY (`movie_id`) REFERENCES `movie`(`id`) ON DELETE CASCADE,
@@ -148,14 +149,14 @@ CREATE TABLE IF NOT EXISTS `screening` (
 """
 
 # 6) 拼片房间表 ----------------------------------------------
-# 一个房间挂在"一个场次"上：发起人选好场次开出房间，拿到 6 位房间码；
-# 别人凭码（或扫含码链接的二维码）加入。房间成员不另建表，
+# 一个房间挂在"一个场次"上：发起人选好场次开出房间，拿到一条专属邀请链接；
+# 别人点链接（或扫二维码打开链接）即可加入。房间成员不另建表，
 # 就是 reservation 里 party_id = 本房间 的那些购票记录。
 _CREATE_PARTY_SQL = """
 CREATE TABLE IF NOT EXISTS `party` (
     `id`           INT AUTO_INCREMENT PRIMARY KEY COMMENT '房间ID',
     `screening_id` INT         NOT NULL COMMENT '拼的场次',
-    `code`         VARCHAR(6)  NOT NULL UNIQUE COMMENT '6位房间码（分享链接/扫码用）',
+    `token`        VARCHAR(32) NOT NULL UNIQUE COMMENT '分享令牌（只走邀请链接，扫码/点开即加入）',
     `owner_id`     INT         NOT NULL COMMENT '发起人（房主）',
     `status`       VARCHAR(10) NOT NULL DEFAULT '招募中' COMMENT '状态：招募中/已解散',
     `created_at`   DATETIME    NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '开房时间',

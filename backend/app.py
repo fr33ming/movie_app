@@ -19,6 +19,7 @@ app.py —— 电影预约平台·后端服务（Flask）
             GET  /reservations/my      我的预约
             PUT  /reservations/<id>/cancel    取消预约
             PUT  /reservations/<id>/complete  标记已完成（模拟观影结束）
+            GET  /qrcode               生成邀请链接对应的二维码 SVG
   评分模块  POST /ratings              打分/修改评分（一人一片一条，重复提交=修改）
   统计模块  GET  /stats/overview       总览指标
             GET  /stats/hot            热度榜（预约量+评分加权）
@@ -39,9 +40,9 @@ app.py —— 电影预约平台·后端服务（Flask）
 import base64
 import functools
 import hashlib
-import random
+import io
 import re
-import string
+import secrets
 import threading
 from collections import defaultdict
 from datetime import date, datetime
@@ -456,21 +457,26 @@ def movie_delete(mid):
 def reservation_create():
     """
     创建预约（单独购票，不拼片）：核心业务规则 ——
-      1) 场次必须存在且是将来的；2) 票数 1~5 张；3) 总价由【后端】用票价算出；
+      1) 场次必须存在且是将来的；2) 票数 >= 1（余座由防超卖 UPDATE 兜底）；3) 总价由【后端】用票价算出；
       4) 防超卖：带条件的 UPDATE（余座 >= 票数才更新），受影响行数=0 说明被人抢先了。
     """
     body = request.get_json(silent=True) or {}
     try:
         seats = int(body.get("seats") or 1)
-        assert 1 <= seats <= 5
+        assert seats >= 1
     except (ValueError, AssertionError):
-        return fail("票数格式不正确（1~5）")
+        return fail("票数格式不正确（至少 1 张）")
 
     scre = _get_screening(body.get("screening_id"))
     if not scre:
         return fail("场次不存在", 404)
     if scre["start_time"] <= datetime.now():
         return fail("预约场次必须是将来的时间")
+    if scre["seats_left"] < 1:
+        return fail("该场次已满座")
+    room_max = scre["room_max"] or scre["seats_total"]  # 房间人数上限，0=不限
+    if seats > room_max:
+        return fail(f"该场次房间最多 {room_max} 人")
 
     # 并发守卫：同一用户的并发请求在这里排队，杜绝双击产生的重复预约
     with _user_lock(g.user["id"]):
@@ -479,6 +485,11 @@ def reservation_create():
                     (g.user["id"], scre["id"]), one=True)
         if dup:
             return fail("该场次你已预约过，请勿重复提交")
+        taken = query("SELECT COALESCE(SUM(seats),0) AS n FROM reservation "
+                      "WHERE screening_id=%s AND party_id IS NULL AND status<>'已取消'",
+                      (scre["id"],), one=True)["n"]
+        if taken + seats > room_max:
+            return fail(f"该场次房间最多 {room_max} 人，已约 {taken} 人")
         total_price = round(scre["price"] * seats, 2)  # 消费金额：服务端权威计算
 
         def _book(cur):
@@ -520,6 +531,60 @@ def reservation_my():
            JOIN cinema c ON c.id = rm.cinema_id
            WHERE r.user_id = %s ORDER BY r.show_time DESC""", (g.user["id"],))
     return ok(rows)
+
+
+@app.put("/api/reservations/<int:res_id>/seats")
+@require_auth
+def reservation_update_seats(res_id):
+    """
+    修改预约人数（拼片房间内加入后改自己那份）：
+      改人数 = 先放掉旧座位、再按新人数重新占座，
+      防超卖校验（余座 + room_max）不通过就整体回滚。
+    """
+    body = request.get_json(silent=True) or {}
+    try:
+        seats = int(body.get("seats") or 0)
+        assert seats >= 1
+    except (ValueError, AssertionError):
+        return fail("人数格式不正确（至少 1 人）")
+
+    with _user_lock(g.user["id"]):
+        res = query("SELECT * FROM reservation "
+                    "WHERE id=%s AND user_id=%s AND status='已预约'",
+                    (res_id, g.user["id"]), one=True)
+        if not res:
+            return fail("预约不存在或当前状态不可修改", 404)
+        scre = _get_screening(res["screening_id"])
+        if not scre or scre["start_time"] <= datetime.now():
+            return fail("场次已开演，无法修改")
+        room_max = scre["room_max"] or scre["seats_total"]  # 房间人数上限，0=不限
+
+        def _update(cur):
+            # 释放旧座位，再按新人数重新占（同一条带条件 UPDATE 合并）
+            cur.execute(
+                """UPDATE screening SET seats_booked = seats_booked - %s + %s
+                   WHERE id = %s AND seats_booked - %s + %s <= seats_total""",
+                (res["seats"], seats, scre["id"], res["seats"], seats))
+            if cur.rowcount == 0:
+                raise RuntimeError("余座不足，无法改到这么多人")
+            cur.execute("SELECT price FROM movie WHERE id=%s", (scre["movie_id"],))
+            price = cur.fetchone()[0]
+            total = round(float(price) * seats, 2)
+            cur.execute("UPDATE reservation SET seats=%s, total_price=%s WHERE id=%s",
+                        (seats, total, res_id))
+            # 人数上限：本场次有效占座总数不得超过 room_max
+            cur.execute(
+                "SELECT COALESCE(SUM(seats),0) FROM reservation "
+                "WHERE screening_id=%s AND status<>'已取消'", (scre["id"],))
+            if cur.fetchone()[0] > room_max:
+                raise RuntimeError(f"房间人数已达上限（最多 {room_max} 人）")
+            return total
+
+        try:
+            total = transaction(_update)
+        except RuntimeError as e:
+            return fail(str(e))
+    return ok({"total_price": total}, "人数已修改")
 
 
 @app.put("/api/reservations/<int:res_id>/cancel")
@@ -760,12 +825,12 @@ def recommend():
 # 【区域十一】影城/场次/拼片房间接口
 # ============================================================
 def _get_screening(screening_id):
-    """查场次详情（带电影票价/片名、影城/影厅信息），不存在返回 None。"""
+    """查场次详情（带电影票价/片名、影城/影厅/房间人数上限），不存在返回 None。"""
     if screening_id is None:
         return None
     return query(
         """SELECT s.id, s.movie_id, s.start_time, s.seats_total, s.seats_booked,
-                  s.seats_total - s.seats_booked AS seats_left,
+                  s.room_max, s.seats_total - s.seats_booked AS seats_left,
                   m.title, m.price, m.poster_color,
                   c.name AS cinema_name, rm.name AS room_name
            FROM screening s
@@ -799,7 +864,7 @@ def screenings_list():
         args.append(cinema_id)
     rows = query(
         f"""SELECT s.id, s.movie_id, s.start_time, s.seats_total, s.seats_booked,
-                   s.seats_total - s.seats_booked AS seats_left,
+                   s.room_max, s.seats_total - s.seats_booked AS seats_left,
                    c.id AS cinema_id, c.name AS cinema_name, rm.name AS room_name
             FROM screening s
             JOIN room rm ON rm.id = s.room_id
@@ -809,11 +874,9 @@ def screenings_list():
     return ok(rows)
 
 
-def _gen_party_code():
-    """6 位房间码：去掉容易误读的 0/O/1/I；碰撞就重新生成（UNIQUE 约束兜底）。"""
-    chars = "".join(c for c in string.ascii_uppercase + string.digits
-                    if c not in "0O1I")
-    return "".join(random.choice(chars) for _ in range(6))
+def _gen_party_token():
+    """32 位分享令牌：邀请链接的唯一标识；碰撞就重新生成（UNIQUE 约束兜底）。"""
+    return secrets.token_hex(16)
 
 
 @app.post("/api/party")
@@ -826,15 +889,20 @@ def party_create():
     body = request.get_json(silent=True) or {}
     try:
         seats = int(body.get("seats") or 1)
-        assert 1 <= seats <= 5
+        assert seats >= 1
     except (ValueError, AssertionError):
-        return fail("票数格式不正确（1~5）")
+        return fail("票数格式不正确（至少 1 张）")
 
     scre = _get_screening(body.get("screening_id"))
     if not scre:
         return fail("场次不存在", 404)
     if scre["start_time"] <= datetime.now():
         return fail("拼片场次必须是将来的时间")
+    if scre["seats_left"] < 1:
+        return fail("该场次已满座")
+    room_max = scre["room_max"] or scre["seats_total"]  # 房间人数上限，0=不限
+    if seats > room_max:
+        return fail(f"该场次房间最多 {room_max} 人")
 
     with _user_lock(g.user["id"]):
         dup = query("SELECT r.id FROM party p JOIN reservation r ON r.party_id = p.id "
@@ -842,6 +910,11 @@ def party_create():
                     (scre["id"], g.user["id"]), one=True)
         if dup:
             return fail("你已经在这个场次里了，请勿重复开团")
+        taken = query("SELECT COALESCE(SUM(r.seats),0) AS n FROM reservation r "
+                      "WHERE r.screening_id=%s AND r.status<>'已取消'",
+                      (scre["id"],), one=True)["n"]
+        if taken + seats > room_max:
+            return fail(f"该场次房间最多 {room_max} 人，已有 {taken} 人")
         total_price = round(scre["price"] * seats, 2)
 
         def _create(cur):
@@ -851,15 +924,15 @@ def party_create():
                 (seats, scre["id"], seats))
             if cur.rowcount == 0:
                 raise RuntimeError("该场次余座不足")
-            code = _gen_party_code()
-            for _ in range(10):  # 房间码碰撞重试
-                cur.execute("SELECT id FROM party WHERE code=%s", (code,))
+            token = _gen_party_token()
+            for _ in range(10):  # 令牌碰撞重试
+                cur.execute("SELECT id FROM party WHERE token=%s", (token,))
                 if not cur.fetchone():
                     break
-                code = _gen_party_code()
+                token = _gen_party_token()
             cur.execute(
-                "INSERT INTO party (screening_id, code, owner_id) VALUES (%s,%s,%s)",
-                (scre["id"], code, g.user["id"]))
+                "INSERT INTO party (screening_id, token, owner_id) VALUES (%s,%s,%s)",
+                (scre["id"], token, g.user["id"]))
             party_id = cur.lastrowid
             cur.execute(
                 """INSERT INTO reservation (user_id, movie_id, screening_id, party_id,
@@ -867,19 +940,19 @@ def party_create():
                    VALUES (%s,%s,%s,%s,%s,%s,%s,'已预约')""",
                 (g.user["id"], scre["movie_id"], scre["id"], party_id,
                  scre["start_time"], seats, total_price))
-            return party_id, code
+            return party_id, token
 
         try:
-            party_id, code = transaction(_create)
+            party_id, token = transaction(_create)
         except RuntimeError as e:
             return fail(str(e))
-    return ok({"party_id": party_id, "code": code}, "拼片房间已创建")
+    return ok({"party_id": party_id, "token": token}, "拼片房间已创建")
 
 
 def _party_detail(party_id):
     """房间详情：房间信息 + 场次 + 成员列表（成员 = 挂在本房间的预约记录）。"""
     party = query(
-        """SELECT p.id, p.code, p.status, p.created_at, p.screening_id,
+        """SELECT p.id, p.token, p.status, p.created_at, p.screening_id,
                   u.nickname AS owner_nickname
            FROM party p JOIN `user` u ON u.id = p.owner_id
            WHERE p.id = %s""", (party_id,), one=True)
@@ -901,11 +974,25 @@ def party_preview():
     凭房间码预览房间（SNS 分享落地页用）：未登录也能看。
     只展示影片/场次/成员概况，加入必须登录。
     """
-    code = (request.args.get("code") or "").strip().upper()
-    party = query("SELECT id FROM party WHERE code=%s", (code,), one=True)
+    token = (request.args.get("token") or "").strip().lower()
+    party = query("SELECT id FROM party WHERE token=%s", (token,), one=True)
     if not party:
-        return fail("房间不存在或房间码错误", 404)
+        return fail("邀请链接无效或房间不存在", 404)
     return ok(_party_detail(party["id"]))
+
+
+@app.get("/api/qrcode")
+def qrcode_png():
+    """把邀请链接转成二维码 SVG（qrcode 库，无额外系统依赖）。"""
+    url = request.args.get("url") or ""
+    if not url.startswith("http"):
+        return fail("缺少合法的链接")
+    import qrcode
+    import qrcode.image.svg
+    buf = io.BytesIO()
+    qrcode.make(url, image_factory=qrcode.image.svg.SvgImage).save(buf)
+    return Response(buf.getvalue(), mimetype="image/svg+xml",
+                    headers={"Cache-Control": "max-age=86400"})
 
 
 @app.post("/api/party/join")
@@ -919,27 +1006,35 @@ def party_join():
     任意一步失败整体回滚，不会出现"占了座没记录"的脏数据。
     """
     body = request.get_json(silent=True) or {}
-    code = (body.get("code") or "").strip().upper()
+    token = (body.get("token") or "").strip().lower()
     try:
         seats = int(body.get("seats") or 1)
-        assert 1 <= seats <= 5
+        assert seats >= 1
     except (ValueError, AssertionError):
-        return fail("票数格式不正确（1~5）")
+        return fail("票数格式不正确（至少 1 张）")
 
     with _user_lock(g.user["id"]):
-        party = query("SELECT * FROM party WHERE code=%s", (code,), one=True)
+        party = query("SELECT * FROM party WHERE token=%s", (token,), one=True)
         if not party:
-            return fail("房间不存在或房间码错误", 404)
+            return fail("邀请链接无效或房间不存在", 404)
         if party["status"] != "招募中":
             return fail("该房间已解散")
         scre = _get_screening(party["screening_id"])
         if scre["start_time"] <= datetime.now():
             return fail("场次已开演，无法加入")
+        if scre["seats_left"] < 1:
+            return fail("该场次已满座")
+        room_max = scre["room_max"] or scre["seats_total"]  # 房间人数上限，0=不限
         dup = query("SELECT id FROM reservation "
                     "WHERE party_id=%s AND user_id=%s AND status='已预约'",
                     (party["id"], g.user["id"]), one=True)
         if dup:
             return fail("你已经在这个房间里了")
+        taken = query("SELECT COALESCE(SUM(seats),0) AS n FROM reservation "
+                      "WHERE screening_id=%s AND status<>'已取消'",
+                      (scre["id"],), one=True)["n"]
+        if taken + seats > room_max:
+            return fail(f"房间人数已达上限（最多 {room_max} 人）")
         total_price = round(scre["price"] * seats, 2)
 
         def _join(cur):
@@ -969,7 +1064,7 @@ def party_join():
 def party_my():
     """我参与的拼片：我发起的 + 我加入的，只返回未来场次且预约未取消的。"""
     rows = query(
-        """SELECT DISTINCT p.id, p.code, p.status, s.start_time,
+        """SELECT DISTINCT p.id, p.token, p.status, s.start_time,
                   m.title, c.name AS cinema_name, rm.name AS room_name,
                   (p.owner_id = %s) AS is_owner
            FROM party p

@@ -68,6 +68,7 @@ export interface Screening {
   start_time: string
   seats_total: number
   seats_booked: number
+  room_max: number       // 房间最多人数（0=不限，按座位数兑底）
   seats_left: number
   cinema_id: number
   cinema_name: string
@@ -87,7 +88,7 @@ export interface PartyMember {
 /** 拼片房间详情（房间页/加入落地页用） */
 export interface PartyDetail {
   id: number
-  code: string
+  token: string          // 分享令牌（邀请链接唯一标识）
   status: '招募中' | '已解散'
   created_at: string
   screening_id: number
@@ -100,7 +101,7 @@ export interface PartyDetail {
 /** 我参与的拼片（"我的预约"页用） */
 export interface MyParty {
   id: number
-  code: string
+  token: string
   status: string
   start_time: string
   title: string

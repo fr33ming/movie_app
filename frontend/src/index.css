@@ -36,7 +36,7 @@
   .btn-primary { @apply bg-amber-500 font-bold text-slate-950 hover:bg-amber-400; }
   .btn-danger  { @apply bg-rose-500/15 text-rose-500 hover:bg-rose-500/25; }
   .btn-ghost   { @apply bg-transparent text-slate-400 hover:text-slate-100; }
-  .btn-sm      { @apply rounded-md px-3 py-1 text-[13px]; }
+  .btn-sm      { @apply rounded-md; }
 
   .chip { @apply inline-block whitespace-nowrap rounded-full px-2.5 py-0.5 text-xs; }
   .chip-blue  { @apply bg-blue-500/15 text-blue-400; }
@@ -54,7 +54,7 @@
   .toast { @apply rounded-lg px-5 py-2.5 text-sm; }
 
   .empty   { @apply py-15 text-center text-sm text-slate-400; }
-  .loading { @apply py-15 text-center text-sm text-slate-400; }
+  .loading { @apply flex justify-center py-15 text-center text-sm text-slate-400; }
 
   .muted { @apply text-[13px] text-slate-400; }
 
