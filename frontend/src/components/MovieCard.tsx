@@ -17,7 +17,6 @@ interface Props {
 export default function MovieCard({ movie, match, reason }: Props) {
   return (
     <div className="cursor-pointer overflow-hidden rounded-lg border border-slate-800 bg-slate-900">
-      <h3 className="poster-title">{movie.title}</h3>
       {/* ---- "海报"区域 ---- */}
       <div
         className="relative flex h-60 items-end p-4"
@@ -44,6 +43,7 @@ export default function MovieCard({ movie, match, reason }: Props) {
           <span className="muted">{movie.duration} 分钟</span>
           <span className="muted">🔥 {movie.res_count} 人预约</span>
         </div>
+        <h3 className="poster-title">{movie.title}</h3>
         {reason && <p className="mb-2 text-[12.5px] text-amber-500">{reason}</p>}
         <div className="flex items-center justify-between">
           <span className="price">¥{movie.price.toFixed(0)}</span>
