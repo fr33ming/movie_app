@@ -12,7 +12,7 @@ seed.py —— 批量模拟数据生成脚本（灌测试数据用）
   1. 电影热度不均：每部电影有隐藏的"热度权重"，热门片被预约的概率远高于冷门片；
   2. 用户活跃度不均：每个用户有"活跃权重"，有人一个月约十次，有人只约过一两次；
   3. 评分与电影质量挂钩：每部电影有隐藏"质量分"，评分围绕质量分正态波动，
-     且大部分评分来自"已完成观影"的预约（看过才评分，逻辑自洽）。
+     且大部分评分来自"已结束观影"的预约（看过才评分，逻辑自洽）。
 
 场次生成规则：每个影厅每天固定 4 个标准场（10:30/13:30/16:30/19:30），
 覆盖过去 30 天到未来 7 天；电影按热度权重抽排片，所以热门片场次多——
@@ -297,14 +297,15 @@ def gen_party_token():
 
 def gen_parties(future_screenings, users, movie_heat):
     """
-    约 10 个拼片房间，都开在未来 1~7 天的场次上。
+    约 10 个拼片房间，都开在明天及以后的场次上（房间都挂在未开演的场次）。
     没有房主概念：成员名单在 gen_reservations 里才定，这里只管开房间发 token。
     热门片的场次更可能被人开团（按热度加权抽样）。
     """
     # 候选场次按热度加权：给每个场次补上电影热度权重
     pool = []
     for s in future_screenings:
-        pool.extend([s] * movie_heat[s["title"]])
+        if (s["start_time"] - NOW) > timedelta(days=1):
+            pool.extend([s] * movie_heat[s["title"]])
     tokens, used_scre = set(), set()
     rows = []
     attempts = 0
@@ -382,8 +383,8 @@ def gen_reservations(users, movies, screenings, parties_by_scre):
         show_time = s["start_time"]
         offset = (show_time - NOW).days
 
-        if offset < 0:
-            status = random.choices(["已完成", "已取消"], weights=[85, 15], k=1)[0]
+        if offset < 0 or show_time < NOW:
+            status = random.choices(["已结束", "已取消"], weights=[85, 15], k=1)[0]
         else:
             status = random.choices(["已预约", "已取消"], weights=[90, 10], k=1)[0]
         created_at = show_time - timedelta(days=random.randint(1, 15))
@@ -394,7 +395,7 @@ def gen_reservations(users, movies, screenings, parties_by_scre):
             "total_price": round(movie["price"] * seats, 2),
             "status": status,
             "created_at": created_at,
-            "_watched": offset < 0 and status == "已完成",
+            "_watched": show_time < NOW and status == "已结束",
         })
         added += 1
     return rows
@@ -406,7 +407,7 @@ def gen_reservations(users, movies, screenings, parties_by_scre):
 def gen_ratings(users, movies, reservations):
     """
     评分来源分两部分：
-      A. 已完成观影的预约 → 75% 概率留下评分（看过的人大多会评分）；
+      A. 已结束观影的预约 → 75% 概率留下评分（看过的人大多会评分）；
       B. 部分活跃用户对没约过的电影直接评分（现实中也存在'云评分'）。
     每部电影有一个隐藏质量分 q ∈ [5,9.5]，用户评分 = 以 q 为中心的正态波动并裁剪到 1~10，
     于是不同电影会自然形成'高分口碑片'和'低分烂片'，平均分统计才有区分度。
@@ -416,7 +417,7 @@ def gen_ratings(users, movies, reservations):
     rated = set()          # 记录已评分的 (用户, 电影) 组合 —— 数据库有联合唯一约束，不能重复
     rows = []
 
-    # -------- A. 从"已完成"的预约里长出评分 --------
+    # -------- A. 从"已结束"的预约里长出评分 --------
     for r in reservations:
         if not r["_watched"] or random.random() > 0.75:
             continue

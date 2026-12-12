@@ -18,7 +18,6 @@ app.py —— 电影预约平台·后端服务（Flask）
   预约模块  POST /reservations         创建预约
             GET  /reservations/my      我的预约
             PUT  /reservations/<id>/cancel    取消预约
-            PUT  /reservations/<id>/complete  标记已完成（模拟观影结束）
             GET  /qrcode               生成邀请链接对应的二维码 SVG
   评分模块  POST /ratings              打分/修改评分（一人一片一条，重复提交=修改）
   统计模块  GET  /stats/overview       总览指标
@@ -533,7 +532,7 @@ def reservation_create():
 @app.get("/api/reservations/my")
 @require_auth
 def reservation_my():
-    """我的预约：带出片名/影城/影厅/房间信息，按场次倒序（最近要看的在最上面）。"""
+    """我的预约：带出片名/影城/影厅/房间信息，按场次倒序（最近的在最上面）。"""
     rows = query(
         """SELECT r.id, r.screening_id, r.party_id, r.show_time, r.seats,
                   r.total_price, r.status, r.created_at,
@@ -544,7 +543,7 @@ def reservation_my():
            JOIN screening s ON s.id = r.screening_id
            JOIN room rm ON rm.id = s.room_id
            JOIN cinema c ON c.id = rm.cinema_id
-           WHERE r.user_id = %s ORDER BY r.show_time DESC""", (g.user["id"],))
+           WHERE r.user_id = %s ORDER BY r.show_time DESC, r.id DESC""", (g.user["id"],))
     return ok(rows)
 
 
@@ -715,19 +714,6 @@ def reservation_cancel(res_id):
     return ok(message="已取消预约")
 
 
-@app.put("/api/reservations/<int:res_id>/complete")
-@require_auth
-def reservation_complete(res_id):
-    """标记完成：模拟"看完了这场电影"，完成后用户就可以去评分了。"""
-    affected, _ = execute(
-        "UPDATE reservation SET status='已完成' "
-        "WHERE id=%s AND user_id=%s AND status='已预约'",
-        (res_id, g.user["id"]))
-    if not affected:
-        return fail("预约不存在或当前状态不可标记完成", 404)
-    return ok(message="已标记完成，欢迎评分")
-
-
 # ============================================================
 # 【区域八】评分接口
 # ============================================================
@@ -857,7 +843,7 @@ def recommend():
       第 1 步  行为收集：拉出用户所有评分与有效预约记录；
       第 2 步  画像构建：把行为折算成"类型兴趣分"——
                  评分行为：score/10 × 3 分（越喜欢权重越高）
-                 预约行为：已完成 +2 分（看完=强兴趣），已预约 +1 分
+                 预约行为：已结束 +2 分（看完=强兴趣），已预约 +1 分
                  消费行为：每消费 50 元 +1 分（花得多=真爱）
                → 得到 {'科幻': 8.4, '动画': 5.1, ...} 的兴趣字典；
       第 3 步  候选筛选：排除已评分/已预约过的电影（推荐"新"内容）；
@@ -887,7 +873,7 @@ def recommend():
     for r in res_rows:                        # 预约行为 + 消费行为
         gname = genre_of.get(r["movie_id"])
         if gname:
-            base = 2 if r["status"] == "已完成" else 1
+            base = 2 if r["status"] == "已结束" else 1
             # 注意：MySQL 的 DECIMAL 字段返回 Decimal 类型，必须先转 float 才能与 int 相加
             genre_interest[gname] = genre_interest.get(gname, 0) \
                 + base + float(r["total_price"]) / 50

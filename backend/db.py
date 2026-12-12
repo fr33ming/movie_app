@@ -199,7 +199,7 @@ CREATE TABLE IF NOT EXISTS `reservation` (
     `show_time`    DATETIME     NOT NULL COMMENT '观影场次时间（冗余）',
     `seats`        INT          NOT NULL DEFAULT 1 COMMENT '票数（张）',
     `total_price`  DECIMAL(10,2) NOT NULL DEFAULT 0 COMMENT '消费总额 = 票价 × 张数',
-    `status`       VARCHAR(10)  NOT NULL DEFAULT '已预约' COMMENT '状态：已预约/已完成/已取消',
+    `status`       VARCHAR(10)  NOT NULL DEFAULT '已预约' COMMENT '状态：已预约/已结束/已取消',
     `created_at`   DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '下单时间',
     CONSTRAINT fk_res_user      FOREIGN KEY (`user_id`)      REFERENCES `user`(`id`)      ON DELETE CASCADE,
     CONSTRAINT fk_res_movie     FOREIGN KEY (`movie_id`)     REFERENCES `movie`(`id`)     ON DELETE CASCADE,

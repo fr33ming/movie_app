@@ -223,7 +223,7 @@ export default function CheckoutModal({ order, onClose, onPaid }: {
         }
         return
       }
-      finish('支付成功，预约完成', '/my')
+      finish('预约成功', '/my')
     } catch (e) {
       setErr(e.message)
       setPaying(false)

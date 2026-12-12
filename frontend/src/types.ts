@@ -50,7 +50,7 @@ export interface Reservation {
   show_time: string      // 场次时间
   seats: number          // 票数
   total_price: number    // 消费总额
-  status: '已预约' | '已完成' | '已取消'
+  status: '已预约' | '已结束' | '已取消'
   created_at: string
   movie_id: number
   title: string

@@ -9,8 +9,13 @@ import type { Reservation, PartyDetail as Party } from '../types'
 
 const STATUS_CHIP: Record<string, string> = {
   '已预约': 'chip-blue',
-  '已完成': 'chip-green',
+  '已结束': 'chip-green',
   '已取消': 'chip-red',
+}
+
+// 已预约但开场时间已过 = 放映已结束，展示时归为“已结束”
+function statusOf(r: Reservation) {
+  return r.status === '已预约' && new Date(r.show_time) < new Date() ? '已结束' : r.status
 }
 
 export default function MyReservations() {
@@ -34,20 +39,11 @@ export default function MyReservations() {
     }
   }
 
-  async function complete(id: number) {
-    try {
-      await api(`/reservations/${id}/complete`, 'PUT')
-      toast('已标记完成，记得评分')
-      fetchList()
-    } catch (err: any) {
-      toast(err.message, 'error')
-    }
-  }
 
   return (
     <div>
       <h1 className="page-title">我的预约</h1>
-      <p className="page-desc">共 {list.length} 条记录（已完成的观影会进入你的推荐画像）</p>
+      <p className="page-desc">共 {list.length} 条记录（已结束的观影会进入你的推荐画像）</p>
 
       {list.length === 0 && <div className="empty">还没有预约记录，去电影广场逛逛吧</div>}
 
@@ -74,7 +70,7 @@ export default function MyReservations() {
                 <span>场次：<b className="text-slate-100">{r.show_time}</b></span>
                 <span>{r.cinema_name} · {r.room_name}</span>
                 <span>{r.seats} 张票</span>
-                <span className={`chip ${STATUS_CHIP[r.status]}`}>{r.status}</span>
+                <span className={`chip ${STATUS_CHIP[statusOf(r)]}`}>{statusOf(r)}</span>
                 {r.party_id && (
                   <button className="chip chip-gold cursor-pointer"
                     onClick={async () => {
@@ -96,13 +92,10 @@ export default function MyReservations() {
             </div>
 
             <div className="ml-2 flex flex-col gap-2">
-              {r.status === '已预约' && (
-                <>
-                  <button className="btn btn-sm btn-primary" onClick={() => complete(r.id)}>标记完成</button>
-                  <button className="btn btn-sm btn-danger" onClick={() => cancel(r.id)}>取消预约</button>
-                </>
+              {statusOf(r) === '已预约' && (
+                <button className="btn btn-sm btn-danger" onClick={() => cancel(r.id)}>取消预约</button>
               )}
-              {r.status === '已完成' && (
+              {statusOf(r) === '已结束' && (
                 <button className="btn btn-sm btn-primary"
                   onClick={() => navigate(`/movie/${r.movie_id}`)}>去评分</button>
               )}
