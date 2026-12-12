@@ -45,6 +45,8 @@ export interface Rating {
 /** 一条预约记录（"我的预约"页用） */
 export interface Reservation {
   id: number
+  screening_id: number     // 购买的场次
+  party_id: number | null  // 所属拼片房间，null=单独购票
   show_time: string      // 场次时间
   seats: number          // 票数
   total_price: number    // 消费总额
@@ -55,6 +57,55 @@ export interface Reservation {
   genre: string
   poster_color: string
   duration: number
+  cinema_name: string    // 影城名
+  room_name: string      // 影厅名
+}
+
+/** 一个未开演的场次 */
+export interface Screening {
+  id: number
+  start_time: string
+  seats_total: number
+  seats_booked: number
+  seats_left: number
+  cinema_id: number
+  cinema_name: string
+  room_name: string
+}
+
+/** 拼片房间的成员（= 挂在房间里的预约） */
+export interface PartyMember {
+  id: number
+  seats: number
+  total_price: number
+  status: string
+  nickname: string
+  username: string
+}
+
+/** 拼片房间详情（房间页/加入落地页用） */
+export interface PartyDetail {
+  id: number
+  code: string
+  status: '招募中' | '已解散'
+  created_at: string
+  screening_id: number
+  owner_nickname: string
+  screening: Screening & { title: string; price: number; poster_color: string }
+  members: PartyMember[]
+  seats_booked: number
+}
+
+/** 我参与的拼片（"我的预约"页用） */
+export interface MyParty {
+  id: number
+  code: string
+  status: string
+  start_time: string
+  title: string
+  cinema_name: string
+  room_name: string
+  is_owner: number
 }
 
 /** 热度分析页 · 总览指标 */

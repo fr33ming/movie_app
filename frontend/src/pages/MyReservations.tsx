@@ -82,8 +82,14 @@ export default function MyReservations() {
               <div className="mb-1 text-base font-bold">{r.title}</div>
               <div className="flex flex-wrap gap-4 text-[13px] text-slate-400">
                 <span>场次：<b className="text-slate-100">{r.show_time}</b></span>
+                <span>{r.cinema_name} · {r.room_name}</span>
                 <span>{r.seats} 张票</span>
                 <span className={`chip ${STATUS_CHIP[r.status]}`}>{r.status}</span>
+                {r.party_id && (
+                  <button className="chip chip-gold cursor-pointer" onClick={() => navigate(`/party/${r.party_id}`)}>
+                    👥 拼片中
+                  </button>
+                )}
               </div>
             </div>
 

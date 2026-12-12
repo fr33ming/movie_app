@@ -22,6 +22,8 @@ import MyReservations from './pages/MyReservations'
 import Stats from './pages/Stats'
 import Recommend from './pages/Recommend'
 import Admin from './pages/Admin'
+import PartyDetail from './pages/PartyDetail'
+import JoinParty from './pages/JoinParty'
 
 /** 登录保护组件：children 只有登录后才能看到；kind='admin' 时额外校验角色 */
 function RequireAuth({ children, kind }: { children: React.ReactNode; kind?: 'admin' }) {
@@ -53,9 +55,12 @@ export default function App() {
             <Route path="/" element={<Layout><Movies /></Layout>} />
             <Route path="/movie/:id" element={<Layout><MovieDetail /></Layout>} />
             <Route path="/stats" element={<Layout><Stats /></Layout>} />
+            {/* SNS 分享落地页：扫码/点链接进入，登录后才能加入 */}
+            <Route path="/join" element={<Layout><JoinParty /></Layout>} />
             {/* ---- 登录后才可访问 ---- */}
             <Route path="/recommend" element={<RequireAuth><Layout><Recommend /></Layout></RequireAuth>} />
             <Route path="/my" element={<RequireAuth><Layout><MyReservations /></Layout></RequireAuth>} />
+            <Route path="/party/:id" element={<RequireAuth><Layout><PartyDetail /></Layout></RequireAuth>} />
             {/* ---- 仅管理员可访问 ---- */}
             <Route path="/admin" element={<RequireAuth kind="admin"><Layout><Admin /></Layout></RequireAuth>} />
             {/* 404 兜底：其它路径一律回首页 */}

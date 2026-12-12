@@ -3,7 +3,8 @@
  * =====================================
  * 三块内容：
  *   1. 电影信息（大海报 + 标签 + 简介）
- *   2. 预约面板：选日期 → 选场次 → 选票数 → 实时算总价 → 提交预约
+ *   2. 预约面板：选真实场次（影城/影厅/时间/余座）→ 选票数 → 实时算总价
+ *      → 两种购票方式：直接预约 / 发起拼片（开房间拿房间码分享）
  *   3. 评分区：大家的短评列表 + 我要评分（1~10 滑杆 + 短评）
  */
 import { useCallback, useEffect, useMemo, useState } from 'react'
@@ -11,19 +12,13 @@ import { useNavigate, useParams } from 'react-router-dom'
 import { api, getUser } from '../api'
 import { useAuth } from '../auth'
 import { useToast } from '../toast'
-import type { Movie, Rating } from '../types'
+import type { Movie, Rating, Screening } from '../types'
 
-/** 生成从明天起 n 天的可选日期数组 */
-function nextDays(n: number): string[] {
-  const out: string[] = []
-  for (let i = 1; i <= n; i++) {
-    const d = new Date(Date.now() + i * 86400000)
-    out.push(`${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`)
-  }
-  return out
+/** 按日期分组："2026-12-13" → "12月13日" */
+function dayLabel(iso: string): string {
+  const [, m, d] = iso.split('-')
+  return `${Number(m)}月${Number(d)}日`
 }
-/** 可选场次时间（模拟影院排片） */
-const SHOW_TIMES = ['10:30', '13:00', '15:30', '18:00', '20:30', '22:00']
 
 export default function MovieDetail() {
   const { id } = useParams()          // URL 里的 :id 参数
@@ -33,10 +28,10 @@ export default function MovieDetail() {
 
   const [movie, setMovie] = useState<Movie | null>(null)
   const [ratings, setRatings] = useState<Rating[]>([])
+  const [screenings, setScreenings] = useState<Screening[]>([])
 
   // ---- 预约表单状态 ----
-  const [date, setDate] = useState(nextDays(7)[0])
-  const [time, setTime] = useState(SHOW_TIMES[3])
+  const [screeningId, setScreeningId] = useState<number | null>(null)
   const [seats, setSeats] = useState(2)
 
   // ---- 评分表单状态 ----
@@ -51,25 +46,50 @@ export default function MovieDetail() {
   }, [id, toast])
   useEffect(fetchDetail, [fetchDetail])
 
+  // 拉取未开演场次；默认选中第一场
+  useEffect(() => {
+    api<Screening[]>(`/screenings?movie_id=${id}`)
+      .then(list => {
+        setScreenings(list)
+        setScreeningId(list.length ? list[0].id : null)
+      })
+      .catch(() => {})
+  }, [id])
+
+  // 选中的场次对象（下单/预览总价都用它）
+  const current = useMemo(
+    () => screenings.find(s => s.id === screeningId) || null,
+    [screenings, screeningId])
+
   // 预约总价实时计算：票价 × 票数（useMemo 缓存，票价/票数不变就不重算）
   const totalPrice = useMemo(
     () => (movie ? movie.price * seats : 0), [movie, seats])
 
-  /** 提交预约：未登录 → 引导去登录；否则调接口 */
-  async function handleReserve() {
+  /** 统一提交入口：party=true 走拼片开团，否则单独购票 */
+  async function handleSubmit(party: boolean) {
     if (!user) {
       toast('请先登录再预约', 'error')
       navigate('/login', { state: { from: `/movie/${id}` } })
       return
     }
+    if (!screeningId) {
+      toast('这部电影暂无未来场次', 'error')
+      return
+    }
     try {
-      const data = await api<{ total_price: number }>('/reservations', 'POST', {
-        movie_id: Number(id),
-        show_time: `${date} ${time}`,
-        seats,
-      })
-      toast(`预约成功！消费 ¥${data.total_price}`)
-      fetchDetail() // 刷新预约量数字
+      if (party) {
+        const data = await api<{ party_id: number; code: string }>(
+          '/party', 'POST', { screening_id: screeningId, seats })
+        toast(`拼片房间已创建！房间码 ${data.code}`)
+        navigate(`/party/${data.party_id}`)
+      } else {
+        const data = await api<{ total_price: number }>('/reservations', 'POST', {
+          screening_id: screeningId,
+          seats,
+        })
+        toast(`预约成功！消费 ¥${data.total_price}`)
+        fetchDetail() // 刷新预约量数字
+      }
     } catch (err: any) {
       toast(err.message, 'error')
     }
@@ -134,15 +154,18 @@ export default function MovieDetail() {
 
           {/* ============ 2. 预约面板 ============ */}
           <div className="flex flex-wrap items-end gap-3.5 rounded-lg border border-slate-800 bg-slate-900 p-4.5">
-            <div className="field">观影日期
-              <select value={date} onChange={e => setDate(e.target.value)}>
-                {nextDays(7).map(d => <option key={d} value={d}>{d}</option>)}
-              </select>
-            </div>
-            <div className="field">场次
-              <select value={time} onChange={e => setTime(e.target.value)}>
-                {SHOW_TIMES.map(t => <option key={t} value={t}>{t}</option>)}
-              </select>
+            <div className="field">场次（影城 · 影厅 · 时间）
+              {screenings.length === 0
+                ? <span className="muted">暂无未来场次</span>
+                : (
+                  <select value={screeningId ?? ''} onChange={e => setScreeningId(Number(e.target.value))}>
+                    {screenings.map(s => (
+                      <option key={s.id} value={s.id}>
+                        {s.start_time.slice(5, 16)}｜{s.cinema_name} {s.room_name}｜余 {s.seats_left} 座
+                      </option>
+                    ))}
+                  </select>
+                )}
             </div>
             <div className="field">票数
               {/* 数字上下箭头控制 1~5 张 */}
@@ -151,8 +174,14 @@ export default function MovieDetail() {
             </div>
             <div className="field">合计
               <span><b className="text-xl text-amber-500">¥{totalPrice.toFixed(0)}</b>　</span>
-              <button className="btn btn-primary" onClick={handleReserve}>立即预约</button>
+              <button className="btn btn-primary" onClick={() => handleSubmit(false)}>立即预约</button>
+              <button className="btn btn-sm" onClick={() => handleSubmit(true)}>👥 发起拼片</button>
             </div>
+            {current && (
+              <div className="w-full text-[12px] text-slate-500">
+                {dayLabel(current.start_time.slice(0, 10))} 开场 · {current.cinema_name}（{current.room_name}，共 {current.seats_total} 座，已售 {current.seats_booked}）
+              </div>
+            )}
           </div>
         </div>
       </div>
