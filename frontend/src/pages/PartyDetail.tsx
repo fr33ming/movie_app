@@ -118,16 +118,18 @@ export default function PartyDetail() {
         </div>
       </div>
 
-      <div className="rounded-lg border border-amber-900/50 bg-amber-950/30 p-5">
-        <div className="mb-3 text-sm font-bold text-amber-400">邀好友拼片（复制链接或扫码，点开即可加入）</div>
-        <div className="flex flex-col flex-wrap items-center gap-5">
-          <img src={qrSrc} alt="邀请二维码" width={140} height={140}
-            className="rounded-md bg-white p-2" />
-          <button className="btn btn-sm self-center" onClick={copyLink}>
-            复制邀请链接
-          </button>
+      {party.active && (
+        <div className="rounded-lg border border-amber-900/50 bg-amber-950/30 p-5">
+          <div className="mb-3 text-sm font-bold text-amber-400">邀好友拼片（复制链接或扫码，点开即可加入）</div>
+          <div className="flex flex-col flex-wrap items-center gap-5">
+            <img src={qrSrc} alt="邀请二维码" width={140} height={140}
+              className="rounded-md bg-white p-2" />
+            <button className="btn btn-sm self-center" onClick={copyLink}>
+              复制邀请链接
+            </button>
+          </div>
         </div>
-      </div>
+      )}
 
       <div>
         <h2 className="section-title">房间成员（{party.members.length} 人 · 共 {party.seats_booked} 张票）</h2>

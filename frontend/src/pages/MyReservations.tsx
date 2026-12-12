@@ -5,7 +5,7 @@ import { useCallback, useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { api, BASE_URL } from '../api'
 import { useToast } from '../toast'
-import type { Reservation, PartyDetail as Party } from '../types'
+import type { Reservation } from '../types'
 
 const STATUS_CHIP: Record<string, string> = {
   '已预约': 'chip-blue',
@@ -34,11 +34,21 @@ export default function MyReservations() {
       await api(`/reservations/${id}/cancel`, 'PUT')
       toast('已取消预约')
       fetchList()
-    } catch (err: any) {
-      toast(err.message, 'error')
+    } catch (e: any) {
+      toast(e.message, 'error')
     }
   }
 
+  // 统一入口：拼片记录直接进房间页，其余进预约详情页
+  function openRes(r: Reservation) {
+    if (r.party_id && statusOf(r) === '已预约') {
+      api<{ token: string }>(`/party/${r.party_id}`)
+        .then(d => navigate(`/party/${d.token}`))
+        .catch(() => toast('房间已不存在，请在详情页查看', 'error'))
+      return
+    }
+    navigate(`/my/${r.id}`)
+  }
 
   return (
     <div>
@@ -49,9 +59,10 @@ export default function MyReservations() {
 
       <div className="flex flex-col gap-3.5">
         {list.map(r => (
-          <div className="flex items-center gap-4 rounded-lg border border-slate-800 bg-slate-900 px-4.5 py-3.5" key={r.id}>
+          <div className="flex cursor-pointer items-center gap-4 rounded-lg border border-slate-800 bg-slate-900 px-4.5 py-3.5 hover:border-slate-600"
+            key={r.id} onClick={() => openRes(r)}>
             <div
-              className="relative flex h-[72px] w-[54px] shrink-0 items-end justify-center overflow-hidden rounded-md pb-1 text-[10px] text-white/85"
+              className="relative flex h-18 w-13.5 shrink-0 items-end justify-center overflow-hidden rounded-md pb-1 text-[10px] text-white/85"
               style={{ background: r.poster_color }}
             >
               <img
@@ -71,18 +82,7 @@ export default function MyReservations() {
                 <span>{r.cinema_name} · {r.room_name}</span>
                 <span>{r.seats} 张票</span>
                 <span className={`chip ${STATUS_CHIP[statusOf(r)]}`}>{statusOf(r)}</span>
-                {r.party_id && (
-                  <button className="chip chip-gold cursor-pointer"
-                    onClick={async () => {
-                      // 预约里只有 party_id，换回令牌才能进房间页（URL 不暴露自增 id）
-                      try {
-                        const d = await api<Party>(`/party/${r.party_id}`)
-                        navigate(`/party/${d.token}`)
-                      } catch { toast('房间已不存在', 'error') }
-                    }}>
-                    拼片中
-                  </button>
-                )}
+                {r.party_id && <span className="chip chip-gold">拼片</span>}
               </div>
             </div>
 
@@ -91,7 +91,7 @@ export default function MyReservations() {
               <div className="muted">下单 {r.created_at}</div>
             </div>
 
-            <div className="ml-2 flex flex-col gap-2">
+            <div className="ml-2 flex flex-col gap-2" onClick={e => e.stopPropagation()}>
               {statusOf(r) === '已预约' && (
                 <button className="btn btn-sm btn-danger" onClick={() => cancel(r.id)}>取消预约</button>
               )}

@@ -304,7 +304,7 @@ export default function CheckoutModal({ order, onClose, onPaid }: {
 
         <button className="btn btn-primary w-full py-2.5" disabled={paying || !seatReady}
           onClick={handlePay}>
-          {paying ? '处理中...' : !seatReady ? '加载中...' :
+          {paying ? '处理中...' : !seatReady ? '请选择座位' :
             total > 0 ? `确认支付 ¥${total.toFixed(0)}` :
             total < 0 ? `确认修改，退回 ¥${(-total).toFixed(0)}` :
             isUpgrade && finalSeats === 0 ? '确认退票' : '确认修改'}

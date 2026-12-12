@@ -36,7 +36,7 @@ export default function SeatPicker({ map, selected, disabled, onToggle }: {
             // 自己的旧座在库里也是'售'，但只要没被取消就始终可点（取消/恢复）
             const clickable = isSel || (s.mine && !s.party_by)
             const cls = s.party_by
-              ? 'bg-sky-500 cursor-not-allowed'   // 队友已选（也是'售'，要优先判）
+              ? 'bg-sky-500'   // 队友已选（也是'售'，要优先判）
               : isSel
                 ? 'bg-amber-500 cursor-pointer'   // 含旧座：点一下取消
                 : s.mine

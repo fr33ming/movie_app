@@ -543,7 +543,7 @@ def reservation_my():
            JOIN screening s ON s.id = r.screening_id
            JOIN room rm ON rm.id = s.room_id
            JOIN cinema c ON c.id = rm.cinema_id
-           WHERE r.user_id = %s ORDER BY r.show_time DESC, r.id DESC""", (g.user["id"],))
+           WHERE r.user_id = %s ORDER BY r.created_at DESC, r.id DESC""", (g.user["id"],))
     return ok(rows)
 
 
