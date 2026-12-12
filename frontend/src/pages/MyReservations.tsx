@@ -5,7 +5,7 @@ import { useCallback, useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { api, BASE_URL } from '../api'
 import { useToast } from '../toast'
-import type { Reservation } from '../types'
+import type { Reservation, PartyDetail as Party } from '../types'
 
 const STATUS_CHIP: Record<string, string> = {
   '已预约': 'chip-blue',
@@ -76,7 +76,14 @@ export default function MyReservations() {
                 <span>{r.seats} 张票</span>
                 <span className={`chip ${STATUS_CHIP[r.status]}`}>{r.status}</span>
                 {r.party_id && (
-                  <button className="chip chip-gold cursor-pointer" onClick={() => navigate(`/party/${r.party_id}`)}>
+                  <button className="chip chip-gold cursor-pointer"
+                    onClick={async () => {
+                      // 预约里只有 party_id，换回令牌才能进房间页（URL 不暴露自增 id）
+                      try {
+                        const d = await api<Party>(`/party/${r.party_id}`)
+                        navigate(`/party/${d.token}`)
+                      } catch { toast('房间已不存在', 'error') }
+                    }}>
                     拼片中
                   </button>
                 )}

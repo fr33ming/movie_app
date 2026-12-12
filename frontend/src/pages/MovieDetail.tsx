@@ -72,7 +72,6 @@ export default function MovieDetail() {
         toast('拼片房间已创建，买票后即可加入，把邀请链接发给好友吧')
         navigate('/checkout', { state: {
           join_token: data.token,
-          join_party_id: data.party_id,
           screening_id: screeningId,
           title: movie!.title,
           start_time: current!.start_time,

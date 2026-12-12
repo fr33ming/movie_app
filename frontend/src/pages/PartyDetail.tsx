@@ -8,7 +8,7 @@ import { useToast } from '../toast'
 import type { PartyDetail as Party } from '../types'
 
 export default function PartyDetail() {
-  const { id } = useParams()
+  const { code } = useParams()   // URL 里的邀请令牌（不是自增 id）
   const toast = useToast()
   const navigate = useNavigate()
   const me = getUser()
@@ -18,10 +18,10 @@ export default function PartyDetail() {
   const [editSeats, setEditSeats] = useState(1)
 
   const fetchParty = useCallback(() => {
-    api<Party>(`/party/${id}`)
+    api<Party>(`/party/preview?token=${code}`)
       .then(setParty)
       .catch((err: any) => toast(err.message, 'error'))
-  }, [id, toast])
+  }, [code, toast])
   useEffect(fetchParty, [fetchParty])
 
   const shareUrl = party ? `${location.origin}/join?token=${party.token}` : ''
@@ -39,7 +39,7 @@ export default function PartyDetail() {
   async function handleJoin() {
     if (!me) {
       toast('请先登录再加入拼片', 'error')
-      navigate('/login', { state: { from: `/party/${id}` } })
+      navigate('/login', { state: { from: `/party/${code}` } })
       return
     }
     try {

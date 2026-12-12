@@ -43,7 +43,7 @@ export default function JoinParty() {
     try {
       await api('/party/join', 'POST', { token: code })
       toast('已用你的票加入拼片')
-      navigate(`/party/${party!.id}`)
+      navigate(`/party/${code}`)
     } catch (err: any) {
       toast(err.message, 'error')
     }
@@ -56,7 +56,6 @@ export default function JoinParty() {
     }
     navigate('/checkout', { state: {
       join_token: code,
-      join_party_id: party!.id,
       screening_id: screId,
       title: scre!.title,
       start_time: scre!.start_time,
@@ -120,7 +119,6 @@ export default function JoinParty() {
       ) : (
         <div className="empty">
           {party.active ? '你已加入该房间' : '该场次已开演，房间已结束'}
-          <Link to={`/party/${party.id}`} className="btn btn-sm ml-2">查看房间详情</Link>
         </div>
       )}
     </div>

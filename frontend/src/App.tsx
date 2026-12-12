@@ -62,7 +62,7 @@ export default function App() {
             <Route path="/recommend" element={<RequireAuth><Layout><Recommend /></Layout></RequireAuth>} />
             <Route path="/my" element={<RequireAuth><Layout><MyReservations /></Layout></RequireAuth>} />
             <Route path="/checkout" element={<RequireAuth><Layout><Checkout /></Layout></RequireAuth>} />
-            <Route path="/party/:id" element={<RequireAuth><Layout><PartyDetail /></Layout></RequireAuth>} />
+            <Route path="/party/:code" element={<RequireAuth><Layout><PartyDetail /></Layout></RequireAuth>} />
             {/* ---- 仅管理员可访问 ---- */}
             <Route path="/admin" element={<RequireAuth kind="admin"><Layout><Admin /></Layout></RequireAuth>} />
             {/* 404 兜底：其它路径一律回首页 */}

@@ -18,7 +18,6 @@ interface CheckoutState {
   price: number
   seats: number
   join_token?: string   // 带上它 = 买完票自动加入拼片房间
-  join_party_id?: number // 房间 id，加入成功后跳回房间页
 }
 
 const PAY_METHODS = ['微信支付', '支付宝', '余额支付']
@@ -56,7 +55,7 @@ export default function Checkout() {
         try {
           await api('/party/join', 'POST', { token: order!.join_token })
           toast('支付成功，已加入拼片房间')
-          navigate(`/party/${order!.join_party_id}`)
+          navigate(`/party/${order!.join_token}`)
         } catch {
           toast('票已购好，但加入房间失败，可到房间页手动加入', 'error')
           navigate('/my')
