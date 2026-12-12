@@ -9,7 +9,7 @@
  */
 import { useCallback, useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { api } from '../api'
+import { api, BASE_URL } from '../api'
 import { useToast } from '../toast'
 import type { Reservation } from '../types'
 
@@ -69,9 +69,10 @@ export default function MyReservations() {
               style={{ background: r.poster_color }}
             >
               <img
-                src={`/fig/${r.title}.png`}
+                src={`${BASE_URL}/movies/${r.movie_id}/poster`}
                 alt={r.title}
                 className="absolute inset-0 h-full w-full object-cover"
+                onError={e => (e.currentTarget.style.display = 'none')}
               />
               {/* 底部微渐变，保证小字可读 */}
               <div className="absolute inset-0 bg-gradient-to-t from-black/70 to-transparent" />

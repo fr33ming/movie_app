@@ -8,7 +8,7 @@
  */
 import { useCallback, useEffect, useState } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
-import { api, getUser } from '../api'
+import { api, getUser, BASE_URL } from '../api'
 import { useToast } from '../toast'
 import type { PartyDetail as Party } from '../types'
 
@@ -72,8 +72,10 @@ export default function PartyDetail() {
       <div className="flex items-center gap-4 rounded-lg border border-slate-800 bg-slate-900 p-5">
         <div className="relative flex h-[92px] w-[68px] shrink-0 items-end justify-center overflow-hidden rounded-md pb-1.5 text-[11px] text-white/85"
           style={{ background: scre?.poster_color || '#333' }}>
-          <img src={`/fig/${scre?.title}.png`} alt={scre?.title}
-            className="absolute inset-0 h-full w-full object-cover" />
+          <img src={`${BASE_URL}/movies/${party.screening?.movie_id}/poster`}
+            alt={scre?.title}
+            className="absolute inset-0 h-full w-full object-cover"
+            onError={e => (e.currentTarget.style.display = 'none')} />
           <span className="relative">{scre?.title}</span>
         </div>
         <div className="flex-1">

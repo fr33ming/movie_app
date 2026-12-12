@@ -7,6 +7,7 @@
  *   上面叠片名大字 + 类型角标，观感类似艺术海报。
  */
 import type { Movie } from '../types'
+import { BASE_URL } from '../api'
 
 interface Props {
   movie: Movie
@@ -22,11 +23,13 @@ export default function MovieCard({ movie, match, reason }: Props) {
         className="relative flex h-60 items-end p-4"
         style={{ background: movie.poster_color }}
       >
-        {/* 海报图片，铺满容器 */}
+        {/* 海报图片：从后端 movie.poster 字段取（GET /movies/:id/poster），
+            加载失败时隐藏，露出底层的 poster_color 纯色底 */}
         <img
-          src={`/fig/${movie.title}.png`}
+          src={`${BASE_URL}/movies/${movie.id}/poster`}
           alt={movie.title}
           className="absolute inset-0 w-full h-full object-cover"
+          onError={e => (e.currentTarget.style.display = 'none')}
         />
         <span className="absolute left-3 top-3 rounded-full bg-black/45 px-2.5 py-0.5 text-xs">{movie.genre}</span>
         

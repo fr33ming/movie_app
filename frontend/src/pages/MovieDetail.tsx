@@ -9,7 +9,7 @@
  */
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
-import { api, getUser } from '../api'
+import { api, getUser, BASE_URL } from '../api'
 import { useAuth } from '../auth'
 import { useToast } from '../toast'
 import type { Movie, Rating, Screening } from '../types'
@@ -130,9 +130,10 @@ export default function MovieDetail() {
           style={{ background: movie.poster_color }}
         >
           <img
-            src={`/fig/${movie.title}.png`}
+            src={`${BASE_URL}/movies/${movie.id}/poster`}
             alt={movie.title}
             className="absolute inset-0 w-full h-full object-cover"
+            onError={e => (e.currentTarget.style.display = 'none')}
           />
           <h2 className="relative text-[26px] font-bold">{movie.title}</h2>
         </div>

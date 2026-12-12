@@ -49,7 +49,7 @@ from decimal import Decimal
 
 import pymysql
 import pymysql.cursors
-from flask import Flask, g, jsonify, request
+from flask import Flask, Response, g, jsonify, request
 from flask.json.provider import DefaultJSONProvider
 from flask_cors import CORS  # 跨域支持：前端(5173端口)和后端(5000端口)不同源，必须放行
 
@@ -367,6 +367,17 @@ def movie_detail(mid):
            WHERE rt.movie_id = %s ORDER BY rt.created_at DESC LIMIT 50""", (mid,))
     movie["ratings"] = ratings
     return ok(movie)
+
+
+@app.get("/api/movies/<int:mid>/poster")
+def movie_poster(mid):
+    """海报图片：从 movie.poster 字段读出二进制直接当图片响应。
+    没有海报时返回 204，前端收到后回退到 poster_color 纯色底。"""
+    row = query("SELECT poster FROM movie WHERE id=%s", (mid,), one=True)
+    if not row or not row["poster"]:
+        return Response(status=204)
+    return Response(row["poster"], mimetype="image/png",
+                    headers={"Cache-Control": "max-age=86400"})
 
 
 @app.get("/api/meta/genres")
@@ -787,7 +798,7 @@ def screenings_list():
         where.append("rm.cinema_id = %s")
         args.append(cinema_id)
     rows = query(
-        f"""SELECT s.id, s.start_time, s.seats_total, s.seats_booked,
+        f"""SELECT s.id, s.movie_id, s.start_time, s.seats_total, s.seats_booked,
                    s.seats_total - s.seats_booked AS seats_left,
                    c.id AS cinema_id, c.name AS cinema_name, rm.name AS room_name
             FROM screening s

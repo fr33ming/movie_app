@@ -23,7 +23,7 @@ export interface Movie {
   price: number          // 票价（元）
   director: string
   description: string
-  poster_color: string   // 海报主题色（十六进制），前端用来画渐变海报
+  poster_color: string   // 海报主题色（十六进制）
   res_count: number      // 有效预约量（来自视图）
   avg_score: number      // 平均评分 0~10（来自视图）
   rating_count: number   // 评分人数
@@ -64,6 +64,7 @@ export interface Reservation {
 /** 一个未开演的场次 */
 export interface Screening {
   id: number
+  movie_id: number
   start_time: string
   seats_total: number
   seats_booked: number

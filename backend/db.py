@@ -87,7 +87,7 @@ CREATE TABLE IF NOT EXISTS `user` (
 """
 
 # 2) 电影表 ------------------------------------------------
-# poster_color 存的是一个十六进制颜色，前端用它生成渐变"海报"，避免项目里塞真实图片资源
+# poster_color 存的是一个十六进制纯色，作为海报图的兑底背景（图片缺失/加载失败时显示色块）
 _CREATE_MOVIE_SQL = """
 CREATE TABLE IF NOT EXISTS `movie` (
     `id`           INT AUTO_INCREMENT PRIMARY KEY COMMENT '电影ID',
@@ -99,6 +99,7 @@ CREATE TABLE IF NOT EXISTS `movie` (
     `director`     VARCHAR(50)  NOT NULL DEFAULT '' COMMENT '导演',
     `description`  TEXT                             COMMENT '剧情简介',
     `poster_color` VARCHAR(10)  NOT NULL DEFAULT '#666666' COMMENT '海报主题色（前端渲染用）',
+    `poster`       LONGBLOB     NULL                  COMMENT '海报图片二进制（LONGBLOB，最大 4GB）',
     `created_at`   DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '录入时间'
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='电影表';
 """

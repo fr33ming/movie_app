@@ -27,11 +27,16 @@ seed.py —— 批量模拟数据生成脚本（灌测试数据用）
 # 【区域一】导入依赖与命令行参数
 # ============================================================
 import argparse
+import os
 import random
 import string
 from datetime import datetime, timedelta
 
 from db import init_db, get_conn, hash_password
+
+# 海报图片目录（后端 fig/）：seed 时读出来存入 movie.poster 字段，
+# 之后海报的唯一来源就是数据库；新增电影想带海报，把图放进这里再重新 seed
+FIG_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fig")
 
 # 固定随机种子：每次生成的数据完全一样，方便答辩/调试时结果可复现
 # 想换一批数据，命令行传 --seed 123 即可
@@ -156,6 +161,9 @@ def gen_movies():
             "director": director,
             "description": desc,
             "poster_color": color,
+            # 从后端 fig/ 读海报二进制存库；文件不存在则为 NULL（前端回退到 poster_color 纯色底）
+            "poster": (open(os.path.join(FIG_DIR, f"{title}.png"), "rb").read()
+                       if os.path.exists(os.path.join(FIG_DIR, f"{title}.png")) else None),
         })
     return rows
 
@@ -451,9 +459,9 @@ def main():
     movies = gen_movies()
     cur.executemany(
         """INSERT INTO movie (title, genre, duration, release_date, price, director,
-                               description, poster_color)
+                               description, poster_color, poster)
            VALUES (%(title)s, %(genre)s, %(duration)s, %(release_date)s, %(price)s,
-                   %(director)s, %(description)s, %(poster_color)s)""",
+                   %(director)s, %(description)s, %(poster_color)s, %(poster)s)""",
         movies,
     )
 
