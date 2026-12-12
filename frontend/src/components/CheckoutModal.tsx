@@ -59,6 +59,7 @@ export default function CheckoutModal({ order, onClose, onPaid }: {
     setErr('')
     setPicked([])
     setMySeatIdx([])
+    setMap(null)   // 清掉上一单的座位图，防止新单先用旧图/空图闪一下错误金额
   }, [order])
 
   // 换场次/打开时拉座位图（拼片上下文带 token，标出队友已选座）；
@@ -116,8 +117,11 @@ export default function CheckoutModal({ order, onClose, onPaid }: {
   const keptSeats = mySeatIdx.length - dropPicks.length
   const finalSeats = keptSeats + newPicks.length
   // 差价：改人数 = (最终座位 - 原座位) × 票价，加座为正、减座为负（退款）；
-  // 购票 = 选座数 × 票价
+  // 购票 = 选座数 × 票价。只有当前座位图确实属于本场次时才显示金额，
+  // 否则加载期间会先按旧图/空选座闪一下错误金额
   const total = price * (isUpgrade ? finalSeats - oldSeats : seats)
+  const amountReady = map != null && screeningId != null &&
+    map.screening_id === screeningId
   // 可提交：座位图已加载；购票至少选 1 座；改人数任意状态可提交（全取消 = 退房）
   const seatReady = map != null &&
     (!isUpgrade ? picked.length > 0 : true) &&
@@ -180,7 +184,7 @@ export default function CheckoutModal({ order, onClose, onPaid }: {
           await api(`/reservations/${order!.res_id}/seats`, 'PUT',
             { seats: finalSeats, ...(await seatPayload()) })
           finish('支付成功，人数已更新', `/party/${order!.party_code}`)
-        } catch (e: any) {
+        } catch (e) {
           toast(e.message, 'error')
           if (onPaid) onPaid()
           else navigate('/my')
@@ -220,7 +224,7 @@ export default function CheckoutModal({ order, onClose, onPaid }: {
         return
       }
       finish('支付成功，预约完成', '/my')
-    } catch (e: any) {
+    } catch (e) {
       setErr(e.message)
       setPaying(false)
     }
@@ -233,7 +237,7 @@ export default function CheckoutModal({ order, onClose, onPaid }: {
         onClick={e => e.stopPropagation()}>
         <div className="flex items-center justify-between">
           <h2 className="text-lg font-bold">
-            {isUpgrade ? '改人数' : order.create_party ? '发起拼片' : order.join_token ? '拼片购票' : '购票'}
+            {isUpgrade ? '修改人数' : order.create_party ? '发起拼片' : order.join_token ? '拼片购票' : '购票'}
           </h2>
           <button className="btn btn-sm btn-ghost" onClick={close} disabled={paying}>✕</button>
         </div>
@@ -257,14 +261,9 @@ export default function CheckoutModal({ order, onClose, onPaid }: {
 
         <div>
           <div className="mb-2 text-sm font-bold">选择座位</div>
-          {!map && <div className="empty">座位图加载中…</div>}
-          {map && <SeatPicker map={map} selected={picked}
+          {!amountReady && <div className="empty">座位图加载中...</div>}
+          {amountReady && <SeatPicker map={map!} selected={picked}
             disabled={!isUpgrade && seats >= limit} onToggle={toggleSeat} />}
-          {isUpgrade && oldSeats > 0 && (
-            <div className="muted mt-1 text-xs">
-              点琥珀色旧座可取消（自动释放）；点空座加人补差价；全部取消 = 退房
-            </div>
-          )}
         </div>
 
         <div className="flex flex-wrap items-center justify-between gap-3">
@@ -273,19 +272,22 @@ export default function CheckoutModal({ order, onClose, onPaid }: {
             {scre && <div className="muted text-xs">剩 {left} 座{roomMax ? ` · 房间最多 ${roomMax} 人` : ''}</div>}
             {isUpgrade ? (
               <span className="text-xl font-bold">
-                {total > 0 && <span className="text-amber-500">¥{total.toFixed(0)}</span>}
-                {total < 0 && <span className="text-emerald-400">-¥{(-total).toFixed(0)}</span>}
-                {total === 0 && <span className="text-slate-300">¥0</span>}
+                {!amountReady && <span className="text-slate-300">¥0</span>}
+                {amountReady && total > 0 && <span className="text-amber-500">¥{total.toFixed(0)}</span>}
+                {amountReady && total < 0 && <span className="text-emerald-400">-¥{(-total).toFixed(0)}</span>}
+                {amountReady && total === 0 && <span className="text-slate-300">¥0</span>}
               </span>
             ) : (
-              <b className="text-xl text-amber-500">¥{total.toFixed(0)}</b>
+              <b className="text-xl text-amber-500">
+                ¥{amountReady ? `${total.toFixed(0)}` : '0'}
+              </b>
             )}
           </div>
         </div>
 
         <div>
           <div className="mb-2 text-sm font-bold">支付方式</div>
-          {total > 0 ? (
+          {total > 0 && (
             <div className="flex flex-col gap-2">
               {PAY_METHODS.map(m => (
                 <label key={m}
@@ -297,17 +299,15 @@ export default function CheckoutModal({ order, onClose, onPaid }: {
                 </label>
               ))}
             </div>
-          ) : (
-            <div className="muted text-[13px]">本次不需要支付，确认后直接生效</div>
           )}
         </div>
 
         <button className="btn btn-primary w-full py-2.5" disabled={paying || !seatReady}
           onClick={handlePay}>
-          {paying ? '处理中…' : !seatReady ? (isUpgrade ? '座位图加载中…' : '请先选择座位') :
+          {paying ? '处理中...' : !seatReady ? '加载中...' :
             total > 0 ? `确认支付 ¥${total.toFixed(0)}` :
-            total < 0 ? `确认减座，退回 ¥${(-total).toFixed(0)}` :
-            isUpgrade && finalSeats === 0 ? '确认退房' : '确认修改'}
+            total < 0 ? `确认修改，退回 ¥${(-total).toFixed(0)}` :
+            isUpgrade && finalSeats === 0 ? '确认退票' : '确认修改'}
         </button>
       </div>
     </div>

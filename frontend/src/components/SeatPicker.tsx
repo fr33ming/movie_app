@@ -70,7 +70,9 @@ export default function SeatPicker({ map, selected, disabled, onToggle }: {
         <span className="flex items-center gap-1.5"><i className="inline-block rounded-[3px] bg-slate-500" style={{ width: CELL - 6, height: CELL - 6 }} />可选</span>
         <span className="flex items-center gap-1.5"><i className="inline-block rounded-[3px] bg-amber-500" style={{ width: CELL - 6, height: CELL - 6 }} />已选</span>
         <span className="flex items-center gap-1.5"><i className="inline-block rounded-[3px] bg-slate-800" style={{ width: CELL - 6, height: CELL - 6 }} />已售</span>
-        <span className="flex items-center gap-1.5"><i className="inline-block rounded-[3px] bg-sky-500" style={{ width: CELL - 6, height: CELL - 6 }} />队友已选</span>
+        {map.seats.some(s => s.party_by) && (
+          <span className="flex items-center gap-1.5"><i className="inline-block rounded-[3px] bg-sky-500" style={{ width: CELL - 6, height: CELL - 6 }} />小伙伴已选</span>
+        )}
       </div>
     </div>
   )

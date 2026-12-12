@@ -141,7 +141,7 @@ export default function PartyDetail() {
                 {m.seats} 人 · ¥{m.total_price}
               </span>
               {m.username === me?.username && party.active && (
-                <button className="btn btn-sm" onClick={() => openSeatsModal(m.id, m.seats)}>改人数</button>
+                <button className="btn btn-sm" onClick={() => openSeatsModal(m.id, m.seats)}>修改人数</button>
               )}
             </div>
           ))}
