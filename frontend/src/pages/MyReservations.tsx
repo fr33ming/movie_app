@@ -75,7 +75,7 @@ export default function MyReservations() {
   return (
     <div>
       <h1 className="page-title">我的预约</h1>
-      <p className="page-desc">共 {list.length} 条记录（已结束的观影会进入你的推荐画像）</p>
+      <p className="page-desc">共 {list.length} 条记录</p>
 
       {list.length === 0 && <div className="empty">还没有预约记录，去电影广场逛逛吧</div>}
 

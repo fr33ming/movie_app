@@ -21,8 +21,6 @@ export default function Navbar() {
 
       <nav className="flex flex-1 gap-2">
         <NavLink to="/" className={({ isActive }) => `rounded-lg px-4 py-2 text-sm transition-colors hover:bg-slate-700 ${isActive ? 'bg-slate-700' : 'text-slate-400'}`}>电影广场</NavLink>
-        <NavLink to="/stats" className={({ isActive }) => `rounded-lg px-4 py-2 text-sm transition-colors hover:bg-slate-700 ${isActive ? 'bg-slate-700' : 'text-slate-400'}`}>热度分析</NavLink>
-        {user && <NavLink to="/recommend" className={({ isActive }) => `rounded-lg px-4 py-2 text-sm transition-colors hover:bg-slate-700 ${isActive ? 'bg-slate-700' : 'text-slate-400'}`}>为你推荐</NavLink>}
         {user && <NavLink to="/my" className={({ isActive }) => `rounded-lg px-4 py-2 text-sm transition-colors hover:bg-slate-700 ${isActive ? 'bg-slate-700' : 'text-slate-400'}`}>我的预约</NavLink>}
         {user?.role === 'admin' && <NavLink to="/admin" className={({ isActive }) => `rounded-lg px-4 py-2 text-sm transition-colors hover:bg-slate-700 ${isActive ? 'bg-slate-700' : 'text-slate-400'}`}>影片管理</NavLink>}
       </nav>

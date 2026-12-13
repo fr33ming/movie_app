@@ -3,7 +3,7 @@
 app.py —— 电影预约平台·后端服务（Flask）
 ================================================
 整个后端就是一个 Flask 应用，对外提供 HTTP 接口（REST 风格），
-前端页面通过 fetch 调用这些接口完成登录、浏览、预约、评分、看统计、拿推荐。
+前端页面通过 fetch 调用这些接口完成登录、浏览、预约、评分等操作。
 
 接口总览（前缀统一为 /api）：
   认证模块  POST /auth/register        注册
@@ -20,12 +20,7 @@ app.py —— 电影预约平台·后端服务（Flask）
             PUT  /reservations/<id>/cancel    取消预约
             GET  /qrcode               生成邀请链接对应的二维码 SVG
   评分模块  POST /ratings              打分/修改评分（一人一片一条，重复提交=修改）
-  统计模块  GET  /stats/overview       总览指标
-            GET  /stats/hot            热度榜（预约量+评分加权）
-            GET  /stats/genre          类型分布
-            GET  /stats/trend          近 N 天预约趋势
-            GET  /stats/users          用户活跃榜（管理员）
-  推荐模块  GET  /recommend            个性化推荐（需登录）
+  统计模块  GET  /stats/users          用户活跃榜（管理员）
 
 启动方式：
     python app.py            # 监听 http://127.0.0.1:5000
@@ -299,7 +294,7 @@ def me():
 #   hot_score = 预约量 / 全站最高预约量 × 60  +  平均评分 / 10 × 40
 #             （预约热度占 60%，口碑占 40%）
 def hot_score_sql():
-    """返回一段可复用的 SQL 表达式，给列表/详情/榜单统一计算热度分。"""
+    """返回一段可复用的 SQL 表达式，给列表/详情统一计算热度分。"""
     max_res = query("SELECT GREATEST(MAX(res_count),1) AS m FROM v_movie_stats", one=True)["m"]
     return f"ROUND(res_count / {max_res} * 60 + avg_score / 10 * 40, 1)"
 
@@ -797,75 +792,8 @@ def rating_upsert():
 
 
 # ============================================================
-# 【区域九】统计接口（热度分析）
+# 【区域九】统计接口（用户活跃榜）
 # ============================================================
-@app.get("/api/stats/overview")
-def stats_overview():
-    """总览：几张卡片上的大数字，COUNT/SUM/AVG 聚合函数一次查完。"""
-    row = query(
-        """SELECT
-             (SELECT COUNT(*) FROM movie)                          AS movie_count,
-             (SELECT COUNT(*) FROM `user`)                         AS user_count,
-             (SELECT COUNT(*) FROM reservation WHERE status<>'已取消') AS res_count,
-             (SELECT COUNT(*) FROM rating)                         AS rating_count,
-             (SELECT COALESCE(SUM(total_price),0) FROM reservation
-                WHERE status<>'已取消')                            AS total_revenue,
-             (SELECT COALESCE(AVG(score),0) FROM rating)           AS avg_score""",
-        one=True)
-    row["avg_score"] = round(row["avg_score"], 1)
-    return ok(row)
-
-
-@app.get("/api/stats/hot")
-def stats_hot():
-    """
-    热度榜：按 hot_score（预约量60% + 口碑40%）排序，
-    同时返回预约量、平均分、票房，供前端表格和柱状图使用。
-    """
-    limit = min(40, max(1, int(request.args.get("limit", 10))))
-    hs = hot_score_sql()
-    rows = query(
-        f"""SELECT id, title, genre, poster_color, res_count, avg_score,
-                   rating_count, revenue, {hs} AS hot_score
-            FROM v_movie_stats ORDER BY hot_score DESC LIMIT %s""", (limit,))
-    return ok(rows)
-
-
-@app.get("/api/stats/genre")
-def stats_genre():
-    """类型分布：对统计视图按 genre GROUP BY，得到各类型的片量/预约量/口碑/票房。"""
-    rows = query(
-        """SELECT genre, COUNT(*) AS movie_count, SUM(res_count) AS res_count,
-                  ROUND(AVG(avg_score),1) AS avg_score, SUM(revenue) AS revenue
-           FROM v_movie_stats GROUP BY genre ORDER BY res_count DESC""")
-    return ok(rows)
-
-
-@app.get("/api/stats/trend")
-def stats_trend():
-    """
-    近 N 天预约趋势（默认 30 天）。
-    难点：没预约的日期也要出现在折线图上（否则图会"缺牙"）。
-    解法：WITH RECURSIVE 先造出连续日期序列，再 LEFT JOIN 预约表按天聚合，
-          没数据的日期补 0。这是 MySQL 8 的递归 CTE 语法。
-    """
-    days = min(90, max(7, int(request.args.get("days", 30))))
-    rows = query(
-        """WITH RECURSIVE dates AS (
-               SELECT DATE_SUB(CURDATE(), INTERVAL %s DAY) AS d
-               UNION ALL
-               SELECT DATE_ADD(d, INTERVAL 1 DAY) FROM dates WHERE d < CURDATE()
-           )
-           SELECT DATE_FORMAT(d, '%%m-%%d') AS day,
-                  COALESCE(COUNT(r.id), 0)  AS count,
-                  COALESCE(SUM(r.total_price), 0) AS revenue
-           FROM dates
-           LEFT JOIN reservation r
-             ON DATE(r.created_at) = d AND r.status <> '已取消'
-           GROUP BY d ORDER BY d""", (days - 1,))
-    return ok(rows)
-
-
 @app.get("/api/stats/users")
 @require_admin
 def stats_users():
@@ -882,98 +810,7 @@ def stats_users():
 
 
 # ============================================================
-# 【区域十】个性化推荐（简易内容推荐算法）
-# ============================================================
-@app.get("/api/recommend")
-@require_auth
-def recommend():
-    """
-    简易个性化推荐：完全基于该用户的 评分 + 预约 + 消费 三类行为数据。
-    算法四步（纯 Python 实现，便于理解原理）：
-
-      第 1 步  行为收集：拉出用户所有评分与有效预约记录；
-      第 2 步  画像构建：把行为折算成"类型兴趣分"——
-                 评分行为：score/10 × 3 分（越喜欢权重越高）
-                 预约行为：已结束 +2 分（看完=强兴趣），已预约 +1 分
-                 消费行为：每消费 50 元 +1 分（花得多=真爱）
-               → 得到 {'科幻': 8.4, '动画': 5.1, ...} 的兴趣字典；
-      第 3 步  候选筛选：排除已评分/已预约过的电影（推荐"新"内容）；
-      第 4 步  打分排序：候选电影得分 = 类型兴趣分 + 全站均分/10 × 2（口碑加成）
-               → 取 TopN，并换算成"匹配度百分比"返回。
-
-      冷启动：新用户没有任何行为数据时，退化为"全站热门推荐"。
-    """
-    top_n = min(12, max(1, int(request.args.get("top", 8))))
-    uid = g.user["id"]
-
-    # ---------- 第 1 步：收集行为 ----------
-    # 一次把"电影ID → 类型"的映射查好（40 部电影），后面就不用每条记录单独查库了
-    genre_of = {m["id"]: m["genre"] for m in query("SELECT id, genre FROM movie")}
-    rated_rows = query("SELECT movie_id, score FROM rating WHERE user_id=%s", (uid,))
-    res_rows = query(
-        "SELECT movie_id, status, total_price FROM reservation "
-        "WHERE user_id=%s AND status<>'已取消'", (uid,))
-    seen_movie_ids = {r["movie_id"] for r in rated_rows} | {r["movie_id"] for r in res_rows}
-
-    # ---------- 第 2 步：构建类型兴趣画像 ----------
-    genre_interest = {}
-    for r in rated_rows:                      # 评分行为
-        gname = genre_of.get(r["movie_id"])
-        if gname:
-            genre_interest[gname] = genre_interest.get(gname, 0) + r["score"] / 10 * 3
-    for r in res_rows:                        # 预约行为 + 消费行为
-        gname = genre_of.get(r["movie_id"])
-        if gname:
-            base = 2 if r["status"] == "已结束" else 1
-            # 注意：MySQL 的 DECIMAL 字段返回 Decimal 类型，必须先转 float 才能与 int 相加
-            genre_interest[gname] = genre_interest.get(gname, 0) \
-                + base + float(r["total_price"]) / 50
-
-    # ---------- 冷启动：无行为数据 → 全站热门兜底 ----------
-    if not genre_interest:
-        hs = hot_score_sql()
-        rows = query(
-            f"""SELECT id, title, genre, duration, poster_color, price, avg_score,
-                       rating_count, res_count, {hs} AS hot_score
-                FROM v_movie_stats ORDER BY hot_score DESC LIMIT %s""", (top_n,))
-        for r in rows:
-            r["match"] = 60
-            r["reason"] = "全站热门影片，先从大家都在看的开始"
-        return ok(rows)
-
-    # ---------- 第 3 步：筛选候选电影（没看过的） ----------
-    all_movies = query(f"""SELECT id, title, genre, duration, poster_color, price,
-                                  avg_score, rating_count, res_count,
-                                  {hot_score_sql()} AS hot_score
-                           FROM v_movie_stats""")
-    candidates = [m for m in all_movies if m["id"] not in seen_movie_ids]
-
-    # ---------- 第 4 步：给候选电影打分并排序 ----------
-    scored = []
-    for m in candidates:
-        # 类型兴趣分（该类型用户没接触过则为 0）+ 口碑加成
-        s = genre_interest.get(m["genre"], 0) + (m["avg_score"] or 0) / 10 * 2
-        m["_score"] = round(s, 2)
-        scored.append(m)
-    scored.sort(key=lambda x: x["_score"], reverse=True)
-    top = scored[:top_n]
-
-    # 换算匹配度：最高分者 100%，其余按比例缩到 40% 以上（视觉更好看）
-    max_s = top[0]["_score"] if top and top[0]["_score"] > 0 else 1
-    for m in top:
-        m["match"] = int(40 + 60 * m["_score"] / max_s)
-        # 推荐理由：找出用户最感兴趣的 1~2 个类型
-        fav = sorted(genre_interest.items(), key=lambda kv: kv[1], reverse=True)[:2]
-        if m["genre"] in [k for k, _ in fav]:
-            m["reason"] = f"与你偏好的「{m['genre']}」类型高度匹配"
-        else:
-            m["reason"] = f"{m['genre']}片中的高口碑之作（均分 {m['avg_score']}）"
-        del m["_score"]  # 内部字段不返回给前端
-    return ok(top)
-
-
-# ============================================================
-# 【区域十一】影城/场次/拼片房间接口
+# 【区域十】影城/场次/拼片房间接口
 # ============================================================
 def _get_screening(screening_id):
     """查场次详情（带电影票价/片名、影城/影厅/房间人数上限），不存在返回 None。"""
@@ -1256,7 +1093,7 @@ def party_detail(party_id):
 
 
 # ============================================================
-# 【区域十二】全局异常兜底与启动入口
+# 【区域十一】全局异常兜底与启动入口
 # ============================================================
 @app.errorhandler(Exception)
 def on_error(e):

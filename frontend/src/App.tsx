@@ -5,8 +5,6 @@
  *   /login     登录注册页（不套主布局，独立全屏）
  *   /          电影广场（首页）
  *   /movie/:id 电影详情
- *   /stats     热度分析（公开）
- *   /recommend 为你推荐（需登录）
  *   /my        我的预约（需登录）
  *   /admin     影片管理（需管理员）
  * 受保护页面统一用 <RequireAuth> 包一层：没登录就重定向到 /login。
@@ -19,8 +17,6 @@ import Login from './pages/Login'
 import Movies from './pages/Movies'
 import MovieDetail from './pages/MovieDetail'
 import MyReservations from './pages/MyReservations'
-import Stats from './pages/Stats'
-import Recommend from './pages/Recommend'
 import Admin from './pages/Admin'
 import PartyDetail from './pages/PartyDetail'
 import ReservationDetail from './pages/ReservationDetail'
@@ -54,10 +50,8 @@ export default function App() {
             {/* ---- 公开页面 ---- */}
             <Route path="/" element={<Layout><Movies /></Layout>} />
             <Route path="/movie/:id" element={<Layout><MovieDetail /></Layout>} />
-            <Route path="/stats" element={<Layout><Stats /></Layout>} />
             {/* SNS 分享落地页：扫码/点链接进入，登录后才能加入 */}
             {/* ---- 登录后才可访问 ---- */}
-            <Route path="/recommend" element={<RequireAuth><Layout><Recommend /></Layout></RequireAuth>} />
             <Route path="/my" element={<RequireAuth><Layout><MyReservations /></Layout></RequireAuth>} />
             <Route path="/my/:id" element={<RequireAuth><Layout><ReservationDetail /></Layout></RequireAuth>} />
             <Route path="/party/:code" element={<RequireAuth><Layout><PartyDetail /></Layout></RequireAuth>} />

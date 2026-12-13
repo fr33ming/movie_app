@@ -20,7 +20,7 @@ db.py —— 数据库基础模块（连接管理 + 建库建表）
   rating      评分表      —— 用户对电影的打分(1~10)和评论，一人一片一条
   seat        座位表      —— 每个场次的每个座位一行；选座=锁行，天然防超卖
   v_movie_stats 统计视图  —— 把每部电影的有效预约数/平均分/票房预先聚合好，
-                            统计接口直接查视图，SQL 更简洁（也是视图知识点演示）
+                            电影列表/详情直接查视图，SQL 更简洁（也是视图知识点演示）
 """
 
 # ============================================================
@@ -188,7 +188,7 @@ CREATE TABLE IF NOT EXISTS `party` (
 # 在老结构基础上加两列：
 #   screening_id：买的哪一场（必填，购票一律选固定场次，不再自由填时间）
 #   party_id：    属于哪个拼片房间（NULL = 单独购票）
-# show_time 仍保留冗余一份（从场次带过来），统计趋势 SQL 一行不用改。
+# show_time 仍保留冗余一份（从场次带过来），预约列表/详情页直接显示观影时间，不用再 JOIN 场次表。
 _CREATE_RESERVATION_SQL = """
 CREATE TABLE IF NOT EXISTS `reservation` (
     `id`           INT AUTO_INCREMENT PRIMARY KEY COMMENT '预约ID',
@@ -234,7 +234,7 @@ CREATE TABLE IF NOT EXISTS `rating` (
 # 5) 统计视图 ----------------------------------------------
 # 视图 = 一条保存起来的 SELECT 语句，可以像表一样查询。
 # 这里把"每部电影的有效预约数、平均分、评分人数、票房"聚合好，
-# 热度统计接口直接查视图，避免每次都写一大段 JOIN+GROUP BY。
+# 电影列表/详情接口直接查视图，避免每次都写一大段 JOIN+GROUP BY。
 # 注意 COALESCE(x, 0)：没有评分的电影 AVG 结果是 NULL，统一兜底成 0。
 _CREATE_VIEW_SQL = """
 CREATE OR REPLACE VIEW `v_movie_stats` AS

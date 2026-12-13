@@ -122,38 +122,6 @@ export interface MyParty {
   room_name: string
 }
 
-/** 热度分析页 · 总览指标 */
-export interface Overview {
-  movie_count: number
-  user_count: number
-  res_count: number
-  rating_count: number
-  total_revenue: number
-  avg_score: number
-}
-
-/** 热度分析页 · 类型分布的一行 */
-export interface GenreStat {
-  genre: string
-  movie_count: number
-  res_count: number
-  avg_score: number
-  revenue: number
-}
-
-/** 热度分析页 · 每日趋势的一行 */
-export interface TrendPoint {
-  day: string      // "06-15" 这样的日期标签
-  count: number    // 当日有效预约量
-  revenue: number  // 当日消费金额
-}
-
-/** 推荐页 · 推荐卡片 */
-export interface RecommendItem extends Movie {
-  match: number    // 匹配度 0~100
-  reason: string   // 推荐理由文案
-}
-
 /** 电影列表接口的返回结构（含分页信息） */
 export interface MovieListResp {
   total: number
