@@ -276,6 +276,8 @@ def gen_screenings(cinemas, movies, movie_heat):
                 title = random.choices(movie_titles, weights=movie_weights, k=1)[0]
                 rows.append({
                     "cinema_id": room["cinema_id"],
+                    "room_id": room["id"],
+                    "layout": room["layout"],
                     "room_name": room["name"],
                     "room_max": room["room_max"],
                     "title": title,
@@ -504,15 +506,15 @@ def main():
     cur.executemany(
         "INSERT INTO room (cinema_id, name, seats_total) "
         "VALUES (%(cinema_id)s, %(name)s, %(seats_total)s)", room_rows)
-    # 座位图跟着影厅走：按厅名找回生成好的布局（同布局的厅共享一张图）
-    layout_of = {r["name"]: r["layout"] for r in room_rows}
+    # 自增 id 按插入顺序连续分配：同名厅（多家影城都有 1号厅）靠 id 区分，不能按厅名建映射
+    base_rid = cur.lastrowid
+    for i, r in enumerate(room_rows):
+        r["id"] = base_rid + i
     # ---- 第 5 步：建各类 ID 映射，后续生成只存数字外键 ----
     cur.execute("SELECT id, username FROM `user`")
     uid_of = {name: uid for uid, name in cur.fetchall()}
     cur.execute("SELECT id, title FROM `movie`")
     mid_of = {title: mid for mid, title in cur.fetchall()}
-    cur.execute("SELECT id, name FROM room")
-    room_of = {name: rid for rid, name in cur.fetchall()}
 
     # ---- 第 6 步：生成并插入场次（按热度排片）----
     movie_heat = {m["title"]: random.randint(1, 10) for m in movies}
@@ -522,8 +524,6 @@ def main():
     screenings = gen_screenings({"rooms": room_rows}, movies, movie_heat)
     for s in screenings:
         s["movie"] = movie_of[s["title"]]
-        s["room_id"] = room_of[s["room_name"]]
-        s["layout"] = layout_of[s["room_name"]]      # 影厅的座位图（场次共用）
         s["key"] = (s["room_id"], s["start_time"])   # 场次唯一键（反查用）
     cur.executemany(
         """INSERT INTO screening (movie_id, room_id, start_time, seats_total, room_max)

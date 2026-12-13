@@ -237,7 +237,7 @@ export default function CheckoutModal({ order, onClose, onPaid }: {
               onChange={e => { setScreeningId(Number(e.target.value)); setPicked([]) }}>
               {order.screenings.map(s => (
                 <option key={s.id} value={s.id}>
-                  {s.cinema_name} {s.start_time.slice(5, 16)}
+                  {s.cinema_name} · {s.room_name} {s.start_time.slice(5, 16)}
                 </option>
               ))}
             </select>
