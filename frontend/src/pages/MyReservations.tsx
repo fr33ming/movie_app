@@ -5,7 +5,8 @@ import { useCallback, useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { api, BASE_URL } from '../api'
 import { useToast } from '../toast'
-import type { Reservation } from '../types'
+import CheckoutModal, { type CheckoutOrder } from '../components/CheckoutModal'
+import type { Reservation, Screening } from '../types'
 
 const STATUS_CHIP: Record<string, string> = {
   '已预约': 'chip-blue',
@@ -20,6 +21,7 @@ function statusOf(r: Reservation) {
 
 export default function MyReservations() {
   const [list, setList] = useState<Reservation[]>([])
+  const [order, setOrder] = useState<CheckoutOrder | null>(null)
   const toast = useToast()
   const navigate = useNavigate()
 
@@ -37,6 +39,26 @@ export default function MyReservations() {
     } catch (e: any) {
       toast(e.message, 'error')
     }
+  }
+
+  // 未入团的票：可改座；入团的走房间页“修改人数”。
+  // 合并是同场次自动的（购票时直接并单），无需单独入口
+  const mergeable = (r: Reservation) => !r.party_id && statusOf(r) === '已预约'
+
+  // 改座：复用 CheckoutModal 的改人数模式（支持换座/加减座）
+  function openSeatsModal(r: Reservation) {
+    api<Screening[]>(`/screenings?movie_id=${r.movie_id}`).then(screes => {
+      const scre = screes.find(s => s.id === r.screening_id)
+      if (!scre) { toast('场次已不可用', 'error'); return }
+      setOrder({
+        res_id: r.id,
+        old_seats: r.seats,
+        min_seats: 0,
+        title: r.title,
+        price: r.total_price / r.seats,
+        screenings: [scre],
+      })
+    }).catch(() => toast('场次已不可用', 'error'))
   }
 
   // 统一入口：拼片记录直接进房间页，其余进预约详情页
@@ -92,6 +114,9 @@ export default function MyReservations() {
             </div>
 
             <div className="ml-2 flex flex-col gap-2" onClick={e => e.stopPropagation()}>
+              {mergeable(r) && (
+                <button className="btn btn-sm" onClick={() => openSeatsModal(r)}>改座位</button>
+              )}
               {statusOf(r) === '已预约' && (
                 <button className="btn btn-sm btn-danger" onClick={() => cancel(r.id)}>取消预约</button>
               )}
@@ -103,6 +128,9 @@ export default function MyReservations() {
           </div>
         ))}
       </div>
+
+      <CheckoutModal order={order} onClose={() => setOrder(null)}
+        onPaid={() => { setOrder(null); fetchList() }} />
     </div>
   )
 }

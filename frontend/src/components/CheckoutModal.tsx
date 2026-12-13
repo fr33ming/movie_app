@@ -38,22 +38,20 @@ export default function CheckoutModal({ order, onClose, onPaid }: {
   const navigate = useNavigate()
   const toast = useToast()
   const [screeningId, setScreeningId] = useState<number | null>(null)
-  const [seats, setSeats] = useState(1)
   const [method, setMethod] = useState(PAY_METHODS[0])
   const [paying, setPaying] = useState(false)
   const [err, setErr] = useState('')
-  // 选座状态：座位图 + 已选座位下标 + 自己的旧座（改人数模式用）
+  // 选座状态：座位图 + 已选座位下标 + 自己的旧座
   const [map, setMap] = useState<SeatMap | null>(null)
   const [picked, setPicked] = useState<number[]>([])
   const [mySeatIdx, setMySeatIdx] = useState<number[]>([])
-  // 改人数模式：打开时把旧座 (排,座) 换成数据库 id，取消旧座时提交 drop_seat_ids
+  // 打开时把旧座 (排,座) 换成数据库 id，退选旧座时提交 drop_seat_ids
   const [mySeatIds, setMySeatIds] = useState<Record<number, number>>({})
 
-  // 打开时初始化：场次默认第一个；购票从 0 座开始（选座驱动人数），改人数默认保持原人数
+  // 打开时初始化：场次默认第一个；选座驱动人数，人数/金额都从座位数推导
   useEffect(() => {
     if (!order) return
     setScreeningId(order.screenings[0]?.id ?? null)
-    setSeats(order.res_id ? (order.old_seats || 0) : 0)
     setMethod(PAY_METHODS[0])
     setPaying(false)
     setErr('')
@@ -72,17 +70,13 @@ export default function CheckoutModal({ order, onClose, onPaid }: {
         setMap(m)
         const mineIdx = m.seats.flatMap((s, i) => s.mine ? [i] : [])
         setMySeatIdx(mineIdx)
-        if (order.res_id) {
-          // 改人数模式：旧座预勾选 + (排,座)换数据库 id（取消时要用）
-          setPicked(mineIdx)
-          if (mineIdx.length) {
-            const ids = await api<number[]>(`/screenings/${screeningId}/seat-ids`, 'POST', {
-              seats: mineIdx.map(i => ({ row: m.seats[i].row, col: m.seats[i].col })),
-            })
-            setMySeatIds(Object.fromEntries(mineIdx.map((idx, k) => [idx, ids[k]])))
-          } else {
-            setMySeatIds({})
-          }
+        // 旧座预勾选（两种模式都可点退选）+ (排,座)换数据库 id（退选时要用）
+        setPicked(mineIdx)
+        if (mineIdx.length) {
+          const ids = await api<number[]>(`/screenings/${screeningId}/seat-ids`, 'POST', {
+            seats: mineIdx.map(i => ({ row: m.seats[i].row, col: m.seats[i].col })),
+          })
+          setMySeatIds(Object.fromEntries(mineIdx.map((idx, k) => [idx, ids[k]])))
         } else {
           setMySeatIds({})
         }
@@ -90,18 +84,10 @@ export default function CheckoutModal({ order, onClose, onPaid }: {
       .catch(() => setMap(null))
   }, [order, screeningId])
 
-  // 改人数模式：seats 始终等于最终座位数（保留的旧座 + 新选）；
-  // hooks 必须在早退之前，否则 hook 数量随 order 变化
-  const isUpgradeEarly = !!order?.res_id
-  useEffect(() => {
-    if (!isUpgradeEarly || !map) return
-    const kept = mySeatIdx.filter(i => picked.includes(i)).length
-    setSeats(kept + picked.filter(i => !mySeatIdx.includes(i)).length)
-  }, [picked, map])
-
   if (!order) return null
   const isUpgrade = !!order.res_id
-  const oldSeats = order.old_seats || 0
+  // 已购旧座数：改人数模式用订单人数；购票模式用座位图里标 mine 的座数（自动并入的那单）
+  const oldSeats = isUpgrade ? (order.old_seats || 0) : mySeatIdx.length
   const scre = order.screenings.find(s => s.id === screeningId) || null
   const left = scre ? scre.seats_left : 0
   const roomMax = scre ? (scre.room_max || scre.seats_total) : 0
@@ -111,24 +97,25 @@ export default function CheckoutModal({ order, onClose, onPaid }: {
   const price = order.price ?? 0
 
   // 选座规则（两种模式统一）：点旧座取消/恢复，点空座新增；
-  // 购票模式人数 = 选座数；改人数模式最终人数 = 保留旧座 + 新选
+  // 两种模式的最终座位都是：保留旧座 + 新选
   const newPicks = picked.filter(i => !mySeatIdx.includes(i))
-  const dropPicks = mySeatIdx.filter(i => !picked.includes(i))   // 被取消的旧座
+  const dropPicks = mySeatIdx.filter(i => !picked.includes(i))   // 被退选的旧座
   const keptSeats = mySeatIdx.length - dropPicks.length
   const finalSeats = keptSeats + newPicks.length
-  // 差价：改人数 = (最终座位 - 原座位) × 票价，加座为正、减座为负（退款）；
-  // 购票 = 选座数 × 票价。只有当前座位图确实属于本场次时才显示金额，
+  // 差价：改人数 = (最终 - 原人数) × 票价；购票 = (最终 - 已购旧座) × 票价，
+  // 新买的自动并入已有订单、退选的退款，退光整单取消。
+  // 只有当前座位图确实属于本场次时才显示金额，
   // 否则加载期间会先按旧图/空选座闪一下错误金额
-  const total = price * (isUpgrade ? finalSeats - oldSeats : seats)
+  const total = price * (finalSeats - oldSeats)
   const amountReady = map != null && screeningId != null &&
     map.screening_id === screeningId
-  // 可提交：座位图已加载；购票至少选 1 座；改人数任意状态可提交（全取消 = 退房）
+  // 可提交：座位图已加载；购票至少有变化（新选或退选）；改人数任意状态可提交（全取消 = 退房）
   const seatReady = map != null &&
-    (!isUpgrade ? picked.length > 0 : true) &&
+    (!isUpgrade ? (newPicks.length > 0 || dropPicks.length > 0) : true) &&
     [...picked].every(i => map.seats[i].status === '空' ||
-      (isUpgrade && mySeatIdx.includes(i)))
+      mySeatIdx.includes(i))
 
-  // 提交给后端：新选座 id + 取消的旧座 id（改人数模式）
+  // 提交给后端：新选座 id + 退选的旧座 id（两种模式同一套参数）
   async function seatPayload(): Promise<{ seat_ids: number[]; drop_seat_ids?: number[] }> {
     const seat_ids = newPicks.map(i =>
       ({ row: map!.seats[i].row, col: map!.seats[i].col }))
@@ -136,7 +123,7 @@ export default function CheckoutModal({ order, onClose, onPaid }: {
       ? await api<number[]>(`/screenings/${screeningId}/seat-ids`, 'POST', { seats: seat_ids })
       : []
     const payload: { seat_ids: number[]; drop_seat_ids?: number[] } = { seat_ids: ids }
-    if (isUpgrade && dropPicks.length) {
+    if (dropPicks.length) {
       payload.drop_seat_ids = dropPicks.map(i => mySeatIds[i]).filter(Boolean)
     }
     return payload
@@ -145,14 +132,12 @@ export default function CheckoutModal({ order, onClose, onPaid }: {
   function toggleSeat(i: number) {
     setErr('')
     if (picked.includes(i)) {
-      // 取消已选（旧座或新座）
+      // 取消已选（旧座或新座）；旧座退选后支付时退回订单/退款
       setPicked(prev => prev.filter(x => x !== i))
-      if (!isUpgrade) setSeats(seats - 1)
       return
     }
-    if (!isUpgrade && seats >= limit) return
+    if (!isUpgrade && newPicks.length >= limit) return
     setPicked(prev => [...prev, i])
-    if (!isUpgrade) setSeats(seats + 1)
   }
 
   function close() {
@@ -197,7 +182,7 @@ export default function CheckoutModal({ order, onClose, onPaid }: {
         const p = await api<{ party_id: number; token: string }>(
           '/party', 'POST', { screening_id: screeningId })
         await api('/reservations', 'POST',
-          { screening_id: screeningId, seats, seat_ids: (await seatPayload()).seat_ids })
+          { screening_id: screeningId, ...(await seatPayload()) })
         try {
           await api('/party/join', 'POST', { token: p.token })
           finish('支付成功，拼片房间已创建，把邀请链接发给好友吧', `/party/${p.token}`)
@@ -210,7 +195,7 @@ export default function CheckoutModal({ order, onClose, onPaid }: {
       }
 
       await api('/reservations', 'POST',
-        { screening_id: screeningId, seats, seat_ids: (await seatPayload()).seat_ids })
+        { screening_id: screeningId, ...(await seatPayload()) })
       if (order!.join_token) {
         // 先购票再入团：把刚买的票挂进房间
         try {
@@ -263,25 +248,22 @@ export default function CheckoutModal({ order, onClose, onPaid }: {
           <div className="mb-2 text-sm font-bold">选择座位</div>
           {!amountReady && <div className="empty">座位图加载中...</div>}
           {amountReady && <SeatPicker map={map!} selected={picked}
-            disabled={!isUpgrade && seats >= limit} onToggle={toggleSeat} />}
+            disabled={newPicks.length >= limit} onToggle={toggleSeat} />}
         </div>
 
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="text-sm">已选 <b className="text-amber-500">{finalSeats}</b> 座</div>
+        <div className="flex flex-wrap flex-col gap-3">
+          <div className="text-sm">已选 <b className="text-amber-500">{finalSeats}</b> 座
+            {mySeatIdx.length > 0 && !isUpgrade &&
+              <span className="muted ml-1 text-xs">（含 {keptSeats} 座已购，支付后自动并入已有订单）</span>}
+          </div>
           <div className="text-right">
             {scre && <div className="muted text-xs">剩 {left} 座{roomMax ? ` · 房间最多 ${roomMax} 人` : ''}</div>}
-            {isUpgrade ? (
-              <span className="text-xl font-bold">
-                {!amountReady && <span className="text-slate-300">¥0</span>}
-                {amountReady && total > 0 && <span className="text-amber-500">¥{total.toFixed(0)}</span>}
-                {amountReady && total < 0 && <span className="text-emerald-400">-¥{(-total).toFixed(0)}</span>}
-                {amountReady && total === 0 && <span className="text-slate-300">¥0</span>}
-              </span>
-            ) : (
-              <b className="text-xl text-amber-500">
-                ¥{amountReady ? `${total.toFixed(0)}` : '0'}
-              </b>
-            )}
+            <span className="text-xl font-bold">
+              {!amountReady && <span className="text-slate-300">¥0</span>}
+              {amountReady && total > 0 && <span className="text-amber-500">¥{total.toFixed(0)}</span>}
+              {amountReady && total < 0 && <span className="text-emerald-400">-¥{(-total).toFixed(0)}</span>}
+              {amountReady && total === 0 && <span className="text-slate-300">¥0</span>}
+            </span>
           </div>
         </div>
 
@@ -307,7 +289,7 @@ export default function CheckoutModal({ order, onClose, onPaid }: {
           {paying ? '处理中...' : !seatReady ? '请选择座位' :
             total > 0 ? `确认支付 ¥${total.toFixed(0)}` :
             total < 0 ? `确认修改，退回 ¥${(-total).toFixed(0)}` :
-            isUpgrade && finalSeats === 0 ? '确认退票' : '确认修改'}
+            finalSeats === 0 ? '确认退票' : '确认修改'}
         </button>
       </div>
     </div>
