@@ -56,7 +56,7 @@ export default function MovieDetail() {
       })
       return
     }
-    // 单人购票：弹 modal，选场次/人数/付款都在里面
+    // 单人购票：弹 modal，选场次/选座/付款都在里面
     setOrder({
       title: movie!.title,
       price: movie!.price,
@@ -161,7 +161,12 @@ export default function MovieDetail() {
         ))}
       </div>
 
-      <CheckoutModal order={order} onClose={() => setOrder(null)} />
+      <CheckoutModal order={order} onClose={() => setOrder(null)}
+        onPaid={(_resId, partyToken) => {
+          setOrder(null)
+          if (partyToken) navigate(`/party/${partyToken}`)
+          else navigate('/my')
+        }} />
     </div>
   )
 }

@@ -36,7 +36,7 @@ export default function ReservationDetail() {
           try { token = `?token=${(await api<Party>(`/party/${r.party_id}`)).token}` }
           catch { /* 房间没了就不带 token */ }
         }
-        api<SeatMap>(`/screenings/${r.screening_id}/seats${token}`)
+        api<SeatMap>(`/screenings/${r.screening_id}/seats?res_id=${r.id}${token ? '&' + token.slice(1) : ''}`)
           .then(setMap).catch(() => {})
       }
     }).catch(() => setErr('预约不存在'))

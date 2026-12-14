@@ -55,7 +55,7 @@ export default function SeatPicker({ map, selected, disabled, onToggle }: {
                   : isSel ? '（已选，点击取消）'
                   : s.mine ? '（已取消的旧座，点击恢复）'
                   : s.status === '售' ? '（已售）' : ''}`}
-                  disabled={s.party_by || (!clickable && s.status === '售') ||
+                  disabled={!!s.party_by || (!clickable && s.status === '售') ||
                     (disabled && !isSel)}
                   className={`shrink-0 rounded-[3px] ${cls}`}
                   style={{ width: CELL, height: CELL }}

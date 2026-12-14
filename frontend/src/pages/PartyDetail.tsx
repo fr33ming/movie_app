@@ -40,43 +40,40 @@ export default function PartyDetail() {
     }
   }
 
-  async function handleJoin() {
+  async function handleJoin(resId: number) {
     if (!me) {
       toast('请先登录再加入拼片', 'error')
       navigate('/login', { state: { from: `/party/${code}` } })
       return
     }
     try {
-      await api('/party/join', 'POST', { token: party!.token })
-      toast('已用你的票加入拼片')
+      await api('/party/join', 'POST', { token: party!.token, res_id: resId })
+      toast('已用这张票加入拼片')
       fetchParty()
     } catch (err: any) {
       toast(err.message, 'error')
     }
   }
 
-  // 改人数：统一进 modal，加人补差价 / 减人退款 / 0 退房都由 modal 处理
-  function openSeatsModal(resId: number, curSeats: number) {
+  // 改人数：统一进 modal，加人补差价 / 减人退款 / 0 退票都由 modal 处理
+  function openSeatsModal(resId: number) {
     setOrder({
       res_id: resId,
-      old_seats: curSeats,
-      min_seats: 0,
-      party_code: code,
       party_token: code,   // 座位图标出队友已选座 + tooltip 昵称
       title: scre!.title,
       price: scre!.price,
-      screenings: [{ ...scre!, seats_left: scre!.seats_total - party!.seats_booked }],
+      screenings: [scre!],
     })
   }
 
-  // 购票前查一下：我在该场次是否已有未入团的票，有就能直接“用票加入”
+  // 我在该场次是否已有未入团的票，有就能直接“用这张票加入”
   const [myTicket, setMyTicket] = useState<{ id: number; seats: number } | null>(null)
   const joinable = !!party && party.active &&
     !party.members.some(m => m.username === me?.username)
   const myScreeningId = party?.screening?.id ?? null
-  // 入团后重查“我是否有未入团的票”，否则按钮一直停在旧状态
+  // 入团/购票后重查“我是否有未入团的票”，否则按钮一直停在旧状态
   function refreshMyTicket() {
-    if (!joinable || myScreeningId == null) return
+    if (!joinable || myScreeningId == null) { setMyTicket(null); return }
     api<any[]>('/reservations/my').then(list => {
       const t = list.find((r: any) => r.screening_id === myScreeningId &&
         r.status === '已预约' && !r.party_id)
@@ -143,7 +140,7 @@ export default function PartyDetail() {
                 {m.seats} 人 · ¥{m.total_price}
               </span>
               {m.username === me?.username && party.active && (
-                <button className="btn btn-sm" onClick={() => openSeatsModal(m.id, m.seats)}>修改人数</button>
+                <button className="btn btn-sm" onClick={() => openSeatsModal(m.id)}>修改人数</button>
               )}
             </div>
           ))}
@@ -152,14 +149,19 @@ export default function PartyDetail() {
 
       {joinable && (
         <div className="flex items-center justify-end gap-3.5 rounded-lg border border-slate-800 bg-slate-900 p-4.5">
-          {!myTicket && (
+          {myTicket ? (
+            <button className="btn btn-primary"
+              onClick={() => handleJoin(myTicket.id)}>
+              用这张票加入（{myTicket.seats} 座）
+            </button>
+          ) : (
             <button className="btn btn-primary"
               onClick={() => setOrder({
-                join_token: party!.token,
-                party_token: party!.token,
+                join_party: true,
+                party_token: code,
                 title: scre!.title,
                 price: scre!.price,
-                screenings: [{ ...scre!, seats_left: scre!.seats_total - party!.seats_booked }],
+                screenings: [scre!],
               })}>
               购票并加入
             </button>

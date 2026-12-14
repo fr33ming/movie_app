@@ -1,12 +1,14 @@
 /**
- * CheckoutModal.tsx —— 统一的购票 modal（假支付 + 选座）
+ * CheckoutModal.tsx —— 统一的购票/改座 modal（假支付 + 选座）
  * 页面上只贴单价和按钮；选场次、选座位、付款全部在 modal 里完成。
- * 两种模式：
- *   默认：购票（场次可选；可带 join_token 支付成功自动入团）
- *   res_id 存在：改人数（场次锁定；减人自动释放后排座位，加人需补选新座）
+ * 两种模式（由 res_id 有无判别）：
+ *   购票：永远开一张新预约单；同场次自己的其他票按陌生座处理
+ *   改座（res_id 存在）：只改这一单的座，加减/退票都在座位图上点
+ * party_token 只影响座位图渲染（队友蓝座 + room_max 上限）；
+ * create_party / join_party 是购票成功后的拼片副作用，失败不会丢票。
+ * 支付成功后一律回调 onPaid(resId)，路由跳转由页面自己决定。
  */
 import { useEffect, useState } from 'react'
-import { useNavigate } from 'react-router-dom'
 import { api } from '../api'
 import { useToast } from '../toast'
 import SeatPicker from './SeatPicker'
@@ -16,15 +18,10 @@ export interface CheckoutOrder {
   title: string
   price: number
   screenings: Screening[]   // 可选场次列表
-  // 购票模式
-  create_party?: boolean    // 带上它 = 支付确认时才开团（发起拼片）
-  join_token?: string      // 带上它 = 支付成功自动加入拼片房间
-  party_token?: string     // 带上它 = 座位图标出房间队友已选的座（蓝色）
-  // 补差价模式
-  res_id?: number
-  old_seats?: number
-  min_seats?: number       // 0 = 允许减到 0（退房），不传默认最少比现在多 1 人
-  party_code?: string      // 支付成功后跳回的房间 token
+  res_id?: number           // 存在 = 改座模式，只改这一单
+  party_token?: string      // 存在 = 座位图标出同房间队友已选的座（蓝色）
+  create_party?: boolean    // 购票成功后开团并自动入团
+  join_party?: boolean      // 购票成功后用这张新票入团（需配合 party_token）
 }
 
 const PAY_METHODS = ['微信支付', '支付宝']
@@ -32,16 +29,15 @@ const PAY_METHODS = ['微信支付', '支付宝']
 export default function CheckoutModal({ order, onClose, onPaid }: {
   order: CheckoutOrder | null
   onClose: () => void
-  /** 支付成功后回调（父页面自己刷新）；不传则退回默认跳转行为 */
-  onPaid?: () => void
+  /** 支付成功后回调：resId = 购票新开的单/改座的原单，partyToken = 本次新建的房间 */
+  onPaid?: (resId: number | undefined, partyToken?: string) => void
 }) {
-  const navigate = useNavigate()
   const toast = useToast()
   const [screeningId, setScreeningId] = useState<number | null>(null)
   const [method, setMethod] = useState(PAY_METHODS[0])
   const [paying, setPaying] = useState(false)
   const [err, setErr] = useState('')
-  // 选座状态：座位图 + 已选座位下标 + 自己的旧座
+  // 选座状态：座位图 + 已选座位下标 + 本单的旧座
   const [map, setMap] = useState<SeatMap | null>(null)
   const [picked, setPicked] = useState<number[]>([])
   const [mySeatIdx, setMySeatIdx] = useState<number[]>([])
@@ -60,18 +56,20 @@ export default function CheckoutModal({ order, onClose, onPaid }: {
     setMap(null)   // 清掉上一单的座位图，防止新单先用旧图/空图闪一下错误金额
   }, [order])
 
-  // 换场次/打开时拉座位图（拼片上下文带 token，标出队友已选座）；
-  // 改人数模式：额外把旧座 (排,座) 换成数据库 id（取消时要用）
+  // 换场次/打开时拉座位图：
+  // res_id → mine 只标这一单的座（可点退选）；token → 标出队友已选座
   useEffect(() => {
     if (!order || screeningId == null) return
-    const qs = order.party_token ? `?token=${order.party_token}` : ''
-    api<SeatMap>(`/screenings/${screeningId}/seats${qs}`)
+    const qs = new URLSearchParams()
+    if (order.res_id) qs.set('res_id', String(order.res_id))
+    if (order.party_token) qs.set('token', order.party_token)
+    const q = qs.toString() ? `?${qs}` : ''
+    api<SeatMap>(`/screenings/${screeningId}/seats${q}`)
       .then(async m => {
         setMap(m)
         const mineIdx = m.seats.flatMap((s, i) => s.mine ? [i] : [])
         setMySeatIdx(mineIdx)
-        // 旧座预勾选（两种模式都可点退选）+ (排,座)换数据库 id（退选时要用）
-        setPicked(mineIdx)
+        setPicked(mineIdx)   // 旧座预勾选，点一下即退选
         if (mineIdx.length) {
           const ids = await api<number[]>(`/screenings/${screeningId}/seat-ids`, 'POST', {
             seats: mineIdx.map(i => ({ row: m.seats[i].row, col: m.seats[i].col })),
@@ -85,42 +83,40 @@ export default function CheckoutModal({ order, onClose, onPaid }: {
   }, [order, screeningId])
 
   if (!order) return null
-  const isUpgrade = !!order.res_id
-  // 已购旧座数：改人数模式用订单人数；购票模式用座位图里标 mine 的座数（自动并入的那单）
-  const oldSeats = isUpgrade ? (order.old_seats || 0) : mySeatIdx.length
+  const isChange = !!order.res_id
+  const oldSeats = mySeatIdx.length   // 改座模式：这一单当前座位数（座位图里标 mine 的座）
   const scre = order.screenings.find(s => s.id === screeningId) || null
   const left = scre ? scre.seats_left : 0
   const roomMax = scre ? (scre.room_max || scre.seats_total) : 0
-  const limit = isUpgrade
+  const limit = isChange
     ? Math.max(oldSeats, left + oldSeats)
     : Math.max(1, Math.min(left, roomMax || left))
   const price = order.price ?? 0
 
   // 选座规则（两种模式统一）：点旧座取消/恢复，点空座新增；
-  // 两种模式的最终座位都是：保留旧座 + 新选
+  // 最终座位 = 保留旧座 + 新选
   const newPicks = picked.filter(i => !mySeatIdx.includes(i))
   const dropPicks = mySeatIdx.filter(i => !picked.includes(i))   // 被退选的旧座
-  const keptSeats = mySeatIdx.length - dropPicks.length
-  const finalSeats = keptSeats + newPicks.length
-  // 差价：改人数 = (最终 - 原人数) × 票价；购票 = (最终 - 已购旧座) × 票价，
-  // 新买的自动并入已有订单、退选的退款，退光整单取消。
+  const finalSeats = mySeatIdx.length - dropPicks.length + newPicks.length
+  // 金额：改座 = (最终 - 原座位) × 票价（负数 = 退票退款）；购票 = 座位数 × 票价
+  const total = isChange
+    ? price * (finalSeats - oldSeats)
+    : price * finalSeats
   // 只有当前座位图确实属于本场次时才显示金额，
   // 否则加载期间会先按旧图/空选座闪一下错误金额
-  const total = price * (finalSeats - oldSeats)
   const amountReady = map != null && screeningId != null &&
     map.screening_id === screeningId
-  // 可提交：座位图已加载；购票至少有变化（新选或退选）；改人数任意状态可提交（全取消 = 退房）
+  // 可提交：座位图已加载；购票至少选 1 座；改座任意状态（全退选 = 整单取消）
   const seatReady = map != null &&
-    (!isUpgrade ? (newPicks.length > 0 || dropPicks.length > 0) : true) &&
+    (!isChange ? newPicks.length > 0 : true) &&
     [...picked].every(i => map.seats[i].status === '空' ||
       mySeatIdx.includes(i))
 
-  // 提交给后端：新选座 id + 退选的旧座 id（两种模式同一套参数）
+  // 提交给后端：新选座 id + 退选的旧座 id（仅改座模式传 drop）
   async function seatPayload(): Promise<{ seat_ids: number[]; drop_seat_ids?: number[] }> {
-    const seat_ids = newPicks.map(i =>
-      ({ row: map!.seats[i].row, col: map!.seats[i].col }))
-    const ids = seat_ids.length
-      ? await api<number[]>(`/screenings/${screeningId}/seat-ids`, 'POST', { seats: seat_ids })
+    const seats = newPicks.map(i => ({ row: map!.seats[i].row, col: map!.seats[i].col }))
+    const ids = seats.length
+      ? await api<number[]>(`/screenings/${screeningId}/seat-ids`, 'POST', { seats })
       : []
     const payload: { seat_ids: number[]; drop_seat_ids?: number[] } = { seat_ids: ids }
     if (dropPicks.length) {
@@ -132,11 +128,10 @@ export default function CheckoutModal({ order, onClose, onPaid }: {
   function toggleSeat(i: number) {
     setErr('')
     if (picked.includes(i)) {
-      // 取消已选（旧座或新座）；旧座退选后支付时退回订单/退款
       setPicked(prev => prev.filter(x => x !== i))
       return
     }
-    if (!isUpgrade && newPicks.length >= limit) return
+    if (!isChange && newPicks.length >= limit) return
     setPicked(prev => [...prev, i])
   }
 
@@ -147,8 +142,8 @@ export default function CheckoutModal({ order, onClose, onPaid }: {
 
   async function handlePay() {
     setErr('')
-    // 改人数模式：座位没有任何变化 = 直接关掉，不发请求不回调
-    if (isUpgrade && newPicks.length === 0 && dropPicks.length === 0) {
+    // 改座模式：座位没有任何变化 = 直接关掉，不发请求不回调
+    if (isChange && newPicks.length === 0 && dropPicks.length === 0) {
       onClose()
       return
     }
@@ -156,60 +151,49 @@ export default function CheckoutModal({ order, onClose, onPaid }: {
     try {
       // 假支付：转 1.5 秒圈，扣款过程全靠演
       await new Promise(r => setTimeout(r, 1500))
-      // 支付成功后：先关 modal 再让父页面刷新；没传 onPaid 才走默认跳转
-      const finish = (msg: string, go?: string) => {
-        toast(msg)
-        if (onPaid) onPaid()
-        else if (go) navigate(go)
-      }
-
-      if (order!.res_id) {
-        // 改人数模式：支付成功才改人数
-        try {
-          await api(`/reservations/${order!.res_id}/seats`, 'PUT',
-            { seats: finalSeats, ...(await seatPayload()) })
-          finish('支付成功，人数已更新', `/party/${order!.party_code}`)
-        } catch (e) {
-          toast(e.message, 'error')
-          if (onPaid) onPaid()
-          else navigate('/my')
-        }
+      let resId: number | undefined = order!.res_id
+      if (isChange) {
+        await api(`/reservations/${order!.res_id}/seats`, 'PUT',
+          { seats: finalSeats, ...(await seatPayload()) })
+        toast(finalSeats === 0 ? '已退票，订单已取消' : '支付成功，座位已更新')
+        onPaid?.(resId)
         return
       }
-
+      let newPartyToken: string | undefined
       if (order!.create_party) {
         // 发起拼片：支付确认时才开团，场次用 modal 里选的这场
         const p = await api<{ party_id: number; token: string }>(
           '/party', 'POST', { screening_id: screeningId })
-        await api('/reservations', 'POST',
+        const r = await api<{ id: number }>('/reservations', 'POST',
           { screening_id: screeningId, ...(await seatPayload()) })
+        resId = r.id
         try {
-          await api('/party/join', 'POST', { token: p.token })
-          finish('支付成功，拼片房间已创建，把邀请链接发给好友吧', `/party/${p.token}`)
+          await api('/party/join', 'POST', { token: p.token, res_id: r.id })
+          toast('支付成功，拼片房间已创建，把邀请链接发给好友吧')
         } catch {
           toast('票已购好，但入团失败，可到房间页手动加入', 'error')
-          if (onPaid) onPaid()
-          else navigate('/my')
         }
+        newPartyToken = p.token
+        onPaid?.(resId, newPartyToken)
         return
       }
-
-      await api('/reservations', 'POST',
+      const r = await api<{ id: number }>('/reservations', 'POST',
         { screening_id: screeningId, ...(await seatPayload()) })
-      if (order!.join_token) {
-        // 先购票再入团：把刚买的票挂进房间
+      resId = r.id
+      if (order!.join_party) {
+        // 先购票再入团：把刚买的这张票（且只这张）挂进房间
         try {
-          await api('/party/join', 'POST', { token: order!.join_token })
-          finish('支付成功，已成功加入')
+          await api('/party/join', 'POST', { token: order!.party_token, res_id: r.id })
+          toast('支付成功，已成功加入')
         } catch {
           toast('票已购好，但加入房间失败，可到房间页手动加入', 'error')
-          if (onPaid) onPaid()
-          else navigate('/my')
         }
+        onPaid?.(resId)
         return
       }
-      finish('预约成功', '/my')
-    } catch (e) {
+      toast('预约成功')
+      onPaid?.(resId)
+    } catch (e: any) {
       setErr(e.message)
       setPaying(false)
     }
@@ -221,9 +205,8 @@ export default function CheckoutModal({ order, onClose, onPaid }: {
       <div className="flex max-h-[90vh] w-full max-w-md flex-col gap-4 overflow-y-auto rounded-lg border border-slate-800 bg-slate-900 p-6"
         onClick={e => e.stopPropagation()}>
         <div className="flex items-center justify-between">
-          <h2 className="text-lg font-bold">
-            {isUpgrade ? '修改人数' : order.create_party ? '发起拼片' : order.join_token ? '拼片购票' : '购票'}
-          </h2>
+          <h2 className="text-lg font-bold">{isChange ? '修改座位' :
+            order.create_party ? '发起拼片' : order.join_party ? '拼片购票' : '购票'}</h2>
           <button className="btn btn-sm btn-ghost" onClick={close} disabled={paying}>✕</button>
         </div>
 
@@ -231,7 +214,7 @@ export default function CheckoutModal({ order, onClose, onPaid }: {
 
         {err && <div className="rounded bg-rose-500/10 px-3 py-2 text-[13px] text-rose-400">{err}</div>}
 
-        {!isUpgrade && order.screenings.length > 1 && (
+        {!isChange && order.screenings.length > 1 && (
           <div className="field">场次
             <select value={screeningId ?? ''}
               onChange={e => { setScreeningId(Number(e.target.value)); setPicked([]) }}>
@@ -252,10 +235,7 @@ export default function CheckoutModal({ order, onClose, onPaid }: {
         </div>
 
         <div className="flex flex-wrap flex-col gap-3">
-          <div className="text-sm">已选 <b className="text-amber-500">{finalSeats}</b> 座
-            {mySeatIdx.length > 0 && !isUpgrade &&
-              <span className="muted ml-1 text-xs">（含 {keptSeats} 座已购，支付后自动并入已有订单）</span>}
-          </div>
+          <div className="text-sm">已选 <b className="text-amber-500">{finalSeats}</b> 座</div>
           <div className="text-right">
             {scre && <div className="muted text-xs">剩 {left} 座{roomMax ? ` · 房间最多 ${roomMax} 人` : ''}</div>}
             <span className="text-xl font-bold">

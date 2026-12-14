@@ -41,19 +41,16 @@ export default function MyReservations() {
     }
   }
 
-  // 未入团的票：可改座；入团的走房间页“修改人数”。
-  // 合并是同场次自动的（购票时直接并单），无需单独入口
-  const mergeable = (r: Reservation) => !r.party_id && statusOf(r) === '已预约'
+  // 未入团的票：可改座；入团的走房间页“修改人数”
+  const changeable = (r: Reservation) => !r.party_id && statusOf(r) === '已预约'
 
-  // 改座：复用 CheckoutModal 的改人数模式（支持换座/加减座）
+  // 改座：和购票同一个 modal，只多了 res_id（只改这一单的座）
   function openSeatsModal(r: Reservation) {
     api<Screening[]>(`/screenings?movie_id=${r.movie_id}`).then(screes => {
       const scre = screes.find(s => s.id === r.screening_id)
       if (!scre) { toast('场次已不可用', 'error'); return }
       setOrder({
         res_id: r.id,
-        old_seats: r.seats,
-        min_seats: 0,
         title: r.title,
         price: r.total_price / r.seats,
         screenings: [scre],
@@ -114,7 +111,7 @@ export default function MyReservations() {
             </div>
 
             <div className="ml-2 flex flex-col gap-2" onClick={e => e.stopPropagation()}>
-              {mergeable(r) && (
+              {changeable(r) && (
                 <button className="btn btn-sm" onClick={() => openSeatsModal(r)}>改座位</button>
               )}
               {statusOf(r) === '已预约' && (
