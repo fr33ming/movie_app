@@ -310,17 +310,18 @@ export default function ScreeningDialog({ initial, movieTitle, defaultSpan, loca
               onMouseMove={onStripHover}
               onMouseLeave={() => setHoverMin(null)}
               onClick={onStripClick}>
+              {/* 散场后 20 分钟清场：整块浅灰色面积（直接按时间轴坐标定位，同样不可选） */}
+              {bars.map(b => b.end < WINDOW && (
+                <div key={`${b.key}-cleanup`} className="absolute top-0 bg-slate-400"
+                  style={{ left: pct(b.end), width: pct(Math.min(CLEANUP, WINDOW - b.end)), height: '100%' }} />
+              ))}
               {bars.map(b => (
-                <div key={b.key} className="absolute top-0"
+                <div key={b.key}
+                  className="absolute top-0 flex items-center gap-1 overflow-hidden rounded-sm bg-slate-600 px-1"
                   style={{ left: pct(b.start), width: pct(b.end - b.start), height: '100%' }}>
-                  <div className="flex h-full items-center gap-1 overflow-hidden rounded-sm bg-slate-600 px-1">
-                    <span className="shrink-0 text-[9px] leading-none text-slate-300">{minToHm(b.start)}</span>
-                    <span className="min-w-0 flex-1 truncate text-center text-[10px] text-slate-100">{b.title}</span>
-                    <span className="shrink-0 text-[9px] leading-none text-slate-300">{minToHm(b.end)}</span>
-                  </div>
-                  {/* 散场后 20 分钟清场：浅灰色面积（同样不可选） */}
-                  <div className="absolute top-0 h-full rounded-r-sm bg-slate-400"
-                    style={{ left: '100%', width: pct(Math.min(CLEANUP, WINDOW - b.end)) }} />
+                  <span className="shrink-0 text-[9px] leading-none text-slate-300">{minToHm(b.start)}</span>
+                  <span className="min-w-0 flex-1 truncate text-center text-[10px] text-slate-100">{b.title}</span>
+                  <span className="shrink-0 text-[9px] leading-none text-slate-300">{minToHm(b.end)}</span>
                 </div>
               ))}
               {previewVisible && previewStart != null && previewEnd != null && (
