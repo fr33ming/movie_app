@@ -33,7 +33,10 @@ export default function CheckoutModal({ order, onClose, onPaid }: {
   onPaid?: (resId: number | undefined, partyToken?: string) => void
 }) {
   const toast = useToast()
-  const [screeningId, setScreeningId] = useState<number | null>(null)
+  // 场次两连选：影城 →（影厅+时间），两个都选完才有确定的 screeningId（座位图才显示）
+  const [selCinema, setSelCinema] = useState<number | null>(null)
+  const [selTime, setSelTime] = useState<number | null>(null)   // 选中场次的 id
+  const screeningId = selTime
   const [method, setMethod] = useState(PAY_METHODS[0])
   const [paying, setPaying] = useState(false)
   const [err, setErr] = useState('')
@@ -44,10 +47,12 @@ export default function CheckoutModal({ order, onClose, onPaid }: {
   // 打开时把旧座 (排,座) 换成数据库 id，退选旧座时提交 drop_seat_ids
   const [mySeatIds, setMySeatIds] = useState<Record<number, number>>({})
 
-  // 打开时初始化：场次默认第一个；选座驱动人数，人数/金额都从座位数推导
+  // 打开时初始化：只有唯一一个场次时自动选中；否则两个下拉框都从空开始
   useEffect(() => {
     if (!order) return
-    setScreeningId(order.screenings[0]?.id ?? null)
+    const only = order.screenings.length === 1 ? order.screenings[0] : null
+    setSelCinema(only?.cinema_id ?? null)
+    setSelTime(only?.id ?? null)
     setMethod(PAY_METHODS[0])
     setPaying(false)
     setErr('')
@@ -84,6 +89,13 @@ export default function CheckoutModal({ order, onClose, onPaid }: {
 
   if (!order) return null
   const isChange = !!order.res_id
+  // 两连选候选：影城按拼音顺序；第二个下拉框 = 该影城的各场次（影厅+时间），按厅名、开场时间排
+  const cinemas = [...new Map(order.screenings.map(s => [s.cinema_id, s])).values()]
+    .sort((a, b) => a.cinema_name.localeCompare(b.cinema_name, 'zh'))
+  const times = order.screenings
+    .filter(s => s.cinema_id === selCinema)
+    .sort((a, b) => a.room_name.localeCompare(b.room_name, 'zh') ||
+      a.start_time.localeCompare(b.start_time))
   const oldSeats = mySeatIdx.length   // 改座模式：这一单当前座位数（座位图里标 mine 的座）
   const scre = order.screenings.find(s => s.id === screeningId) || null
   const left = scre ? scre.seats_left : 0
@@ -202,7 +214,7 @@ export default function CheckoutModal({ order, onClose, onPaid }: {
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
       onClick={close}>
-      <div className="flex max-h-[90vh] w-full max-w-md flex-col gap-4 overflow-y-auto rounded-lg border border-slate-800 bg-slate-900 p-6"
+      <div className="flex max-h-[90vh] w-full max-w-2xl flex-col gap-4 overflow-y-auto rounded-lg border border-slate-800 bg-slate-900 p-6"
         onClick={e => e.stopPropagation()}>
         <div className="flex items-center justify-between">
           <h2 className="text-lg font-bold">{isChange ? '修改座位' :
@@ -215,23 +227,38 @@ export default function CheckoutModal({ order, onClose, onPaid }: {
         {err && <div className="rounded bg-rose-500/10 px-3 py-2 text-[13px] text-rose-400">{err}</div>}
 
         {!isChange && order.screenings.length > 1 && (
-          <div className="field">场次
-            <select value={screeningId ?? ''}
-              onChange={e => { setScreeningId(Number(e.target.value)); setPicked([]) }}>
-              {order.screenings.map(s => (
+          <div className="flex gap-2.5">
+            <select className="min-w-0 flex-1" value={selCinema ?? ''}
+              onChange={e => {
+                setSelCinema(e.target.value === '' ? null : Number(e.target.value))
+                setSelTime(null)   // 换影城后，场次作废重选
+                setPicked([])
+              }}>
+              <option value="">请选择影城</option>
+              {cinemas.map(c => (
+                <option key={c.cinema_id} value={c.cinema_id}>{c.cinema_name}</option>))}
+            </select>
+            <select className="min-w-0 flex-1" value={selTime ?? ''} disabled={selCinema == null}
+              onChange={e => {
+                setSelTime(e.target.value === '' ? null : Number(e.target.value))
+                setPicked([])
+              }}>
+              <option value="">请选择影厅与时间</option>
+              {times.map(s => (
                 <option key={s.id} value={s.id}>
-                  {s.cinema_name} · {s.room_name} {s.start_time.slice(5, 16)}
-                </option>
-              ))}
+                  {s.room_name} {s.start_time.slice(5, 16)}
+                </option>))}
             </select>
           </div>
         )}
 
         <div>
           <div className="mb-2 text-sm font-bold">选择座位</div>
-          {!amountReady && <div className="empty">座位图加载中...</div>}
-          {amountReady && <SeatPicker map={map!} selected={picked}
-            disabled={newPicks.length >= limit} onToggle={toggleSeat} />}
+          {screeningId != null && (!amountReady &&
+            <div className="empty">座位图加载中...</div>)}
+          {screeningId != null && amountReady &&
+            <SeatPicker map={map!} selected={picked}
+              disabled={newPicks.length >= limit} onToggle={toggleSeat} />}
         </div>
 
         <div className="flex flex-wrap flex-col gap-3">
@@ -266,7 +293,8 @@ export default function CheckoutModal({ order, onClose, onPaid }: {
 
         <button className="btn btn-primary w-full py-2.5" disabled={paying || !seatReady}
           onClick={handlePay}>
-          {paying ? '处理中...' : !seatReady ? '请选择座位' :
+          {paying ? '处理中...' : screeningId == null ? '请先选择场次' :
+            !seatReady ? '请选择座位' :
             total > 0 ? `确认支付 ¥${total.toFixed(0)}` :
             total < 0 ? `确认修改，退回 ¥${(-total).toFixed(0)}` :
             finalSeats === 0 ? '确认退票' : '确认修改'}
