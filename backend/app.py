@@ -11,10 +11,14 @@ app.py —— 电影预约平台·后端服务（Flask）
             GET  /auth/me              查当前登录用户
   电影模块  GET  /movies               电影列表（搜索/筛选/排序/分页）
             GET  /movies/<id>          电影详情（含评分列表）
-            POST /movies               新增电影        （管理员）
-            PUT  /movies/<id>          修改电影        （管理员）
+            GET  /movies/<id>/poster   海报图片二进制
+            POST /movies               新增电影        （管理员，海报+场次一并保存）
+            PUT  /movies/<id>          修改电影        （管理员，场次整体同步）
             DELETE /movies/<id>        删除电影        （管理员）
+            GET  /movies/<id>/screenings  某电影全部场次（管理员）
             GET  /meta/genres          所有类型（给筛选下拉框用）
+            GET  /cinemas/<id>/rooms   影城影厅列表    （管理员）
+            GET  /rooms/<id>/screenings  影厅某日排片占用（管理员，时间轴用）
   预约模块  POST /reservations         创建预约
             GET  /reservations/my      我的预约
             PUT  /reservations/<id>/cancel    取消预约
@@ -39,7 +43,7 @@ import re
 import secrets
 import threading
 from collections import defaultdict
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 
 import pymysql
@@ -328,7 +332,7 @@ def movies_list():
     order_map = {
         "hot":    f"{hs} DESC",                    # 综合热度从高到低
         "score":  "avg_score DESC, rating_count DESC",  # 评分最高
-        "newest": "release_date DESC",             # 最近上映
+        "newest": "id DESC",                       # 最新上架（新录入的排前面）
         "price":  "price ASC",                     # 票价最低
     }
     order_sql = order_map.get(sort, order_map["hot"])
@@ -336,7 +340,7 @@ def movies_list():
     # ---- 总数（给前端分页器）+ 当前页数据（LIMIT/OFFSET 分页）----
     total = query(f"SELECT COUNT(*) AS c FROM v_movie_stats WHERE {where_sql}",
                   args, one=True)["c"]
-    sql = (f"SELECT id, title, genre, duration, release_date, price, director,"
+    sql = (f"SELECT id, title, genre, duration, price, director,"
            f" description, poster_color, res_count, avg_score, rating_count, revenue,"
            f" {hs} AS hot_score "
            f"FROM v_movie_stats WHERE {where_sql} ORDER BY {order_sql} "
@@ -348,7 +352,7 @@ def movies_list():
 @app.get("/api/movies/<int:mid>")
 def movie_detail(mid):
     """电影详情：视图查基本信息 + 子查询查评分列表（带用户昵称）。"""
-    movie = query(f"SELECT id, title, genre, duration, release_date, price, director,"
+    movie = query(f"SELECT id, title, genre, duration, price, director,"
                   f" description, poster_color, res_count, avg_score, rating_count,"
                   f" revenue, {hot_score_sql()} AS hot_score "
                   f"FROM v_movie_stats WHERE id=%s", (mid,), one=True)
@@ -364,6 +368,36 @@ def movie_detail(mid):
     return ok(movie)
 
 
+def _image_mime(blob: bytes) -> str:
+    """按文件头嗅探图片类型（上传可能是 png/jpg 等，不能写死 png）。"""
+    if blob.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    if blob.startswith(b"GIF8"):
+        return "image/gif"
+    if blob[:4] == b"RIFF" and blob[8:12] == b"WEBP":
+        return "image/webp"
+    return "image/png"  # \x89PNG 或未知格式，统一按 png 兜底
+
+
+_DATAURL_RE = re.compile(r"^data:image/\w+;base64,(.*)$", re.S)
+MAX_POSTER_BYTES = 8 * 1024 * 1024  # 海报图片上限 8MB，防止把巨大文件塞进数据库
+
+
+def _decode_image(dataurl):
+    """前端 FileReader 读出的 dataURL（或裸 base64）→ 图片二进制；不合法返回 None。"""
+    if not dataurl:
+        return None
+    m = _DATAURL_RE.match(dataurl.strip())
+    raw = m.group(1) if m else dataurl
+    try:
+        blob = base64.b64decode(raw)
+    except Exception:
+        return None
+    if not blob or len(blob) > MAX_POSTER_BYTES:
+        return None
+    return blob
+
+
 @app.get("/api/movies/<int:mid>/poster")
 def movie_poster(mid):
     """海报图片：从 movie.poster 字段读出二进制直接当图片响应。
@@ -371,7 +405,7 @@ def movie_poster(mid):
     row = query("SELECT poster FROM movie WHERE id=%s", (mid,), one=True)
     if not row or not row["poster"]:
         return Response(status=204)
-    return Response(row["poster"], mimetype="image/png",
+    return Response(row["poster"], mimetype=_image_mime(row["poster"]),
                     headers={"Cache-Control": "max-age=86400"})
 
 
@@ -383,53 +417,231 @@ def meta_genres():
 
 
 # -------- 管理员：电影增删改 --------
+# 排片营业窗口：当日 08:00 ~ 次日 02:00（时间轴总长 18 小时 = 1080 分钟）
+DAY_OPEN_MIN = 8 * 60
+DAY_WINDOW = 18 * 60
+CLEANUP_MIN = 20     # 散场后清场时间：同样不可排片
+
+
+def _parse_hm(text):
+    """'19:30' → (19, 30)；格式非法返回 None。"""
+    m = re.fullmatch(r"(\d{1,2}):(\d{2})", (text or "").strip())
+    if not m:
+        return None
+    hh, mm = int(m.group(1)), int(m.group(2))
+    return (hh, mm) if hh <= 23 and mm <= 59 else None
+
+
+def _hm_to_window_min(text):
+    """'HH:MM' → 相对当日 08:00 的分钟数；凌晨 0~7 点按次日计（02:00 → 1080）。"""
+    hm = _parse_hm(text)
+    if hm is None:
+        return None
+    hh, mm = hm
+    if hh < 8:          # 窗口只到次日 02:00，凌晨小时视为跨零点的次日时间
+        hh += 24
+    return hh * 60 + mm - DAY_OPEN_MIN
+
+
+def _window_min_to_hm(win_min):
+    """相对 08:00 的分钟数 → 'HH:MM'（跨零点按 24 小时制回绕显示）。"""
+    total = (DAY_OPEN_MIN + int(win_min)) % (24 * 60)
+    return f"{total // 60:02d}:{total % 60:02d}"
+
+
+def _gen_seat_layout(seats_total: int):
+    """给新排的场次生成规则座位图：每排最多 10 座，排满换行。"""
+    layout, row, left = [], 1, seats_total
+    while left > 0:
+        n = min(10, left)
+        layout += [(row, c) for c in range(1, n + 1)]
+        left -= n
+        row += 1
+    return layout
+
+
+def _parse_screening_item(item):
+    """校验一条前端提交的排片：返回 {id?, room_id, day, start, end}（start/end 为窗口分钟）。
+    格式不合法抛 ValueError。"""
+    try:
+        room_id = int(item.get("room_id") or 0)
+        day = datetime.strptime((item.get("date") or "").strip(), "%Y-%m-%d").date()
+        sid = int(item["id"]) if item.get("id") else None
+    except (TypeError, ValueError):
+        raise ValueError("场次的影厅/日期格式不正确")
+    start = _hm_to_window_min(item.get("start"))
+    end = _hm_to_window_min(item.get("end"))
+    if start is None or end is None or not (0 <= start < end <= DAY_WINDOW):
+        raise ValueError("场次时间不合法（营业窗口 08:00 ~ 次日 02:00）")
+    return {"id": sid, "room_id": room_id, "day": day, "start": start, "end": end}
+
+
+def _db_conflicts(cur, movie_id, exclude_id, room_id, day, start, end):
+    """检查某厅某天与库内其它电影场次的冲突（双方散场后 20 分钟清场都算占用）。
+    冲突抛 RuntimeError；本电影的其它场次不算（由提交列表整体同步）。"""
+    lo = datetime.combine(day, datetime.min.time()) + timedelta(minutes=DAY_OPEN_MIN)
+    hi = lo + timedelta(minutes=DAY_WINDOW)
+    cur.execute(
+        """SELECT s.id, m.title, s.start_time,
+                  COALESCE(s.end_time, s.start_time + INTERVAL m.duration MINUTE)
+           FROM screening s JOIN movie m ON m.id = s.movie_id
+           WHERE s.room_id = %s AND s.id <> %s AND s.movie_id <> %s
+             AND s.start_time < %s
+             AND COALESCE(s.end_time, s.start_time + INTERVAL m.duration MINUTE) > %s""",
+        (room_id, exclude_id or 0, movie_id, hi, lo))
+    for _sid, title, st, en in cur.fetchall():
+        ost = max((st - lo).total_seconds() // 60, 0)
+        oen = min((en - lo).total_seconds() // 60, DAY_WINDOW)
+        if start < oen + CLEANUP_MIN and ost < end + CLEANUP_MIN:
+            raise RuntimeError(f"与《{title}》的场次时间冲突（散场后 {CLEANUP_MIN} 分钟清场也不可排）")
+
+
+def _sync_screenings(cur, movie_id: int, items):
+    """
+    电影保存时按前端提交的列表整体同步场次（跑在电影保存的同一个事务里）：
+      有 id 的更新时间（不能换影厅）；没 id 的新增（含生成整幅座位图）；
+      库里有但列表里没有的删除（级联删掉该场次的预约与座位）。
+    场次格式/冲突不合法抛异常，整个事务回滚。
+    """
+    if items is None:
+        items = []
+    if not isinstance(items, list):
+        raise ValueError("场次列表格式不正确")
+    parsed = [_parse_screening_item(it) for it in items]
+
+    # ---- 批内两两查冲突：同一影厅同一天才可能撞上 ----
+    for i in range(len(parsed)):
+        for j in range(i + 1, len(parsed)):
+            a, b = parsed[i], parsed[j]
+            if (a["room_id"] == b["room_id"] and a["day"] == b["day"] and
+                    a["start"] < b["end"] + CLEANUP_MIN and
+                    b["start"] < a["end"] + CLEANUP_MIN):
+                raise ValueError("提交的场次里有时间重叠，请调整后再保存")
+
+    # ---- 删除：库里有、列表里没有的 ----
+    keep_ids = {p["id"] for p in parsed if p["id"]}
+    cur.execute("SELECT id FROM screening WHERE movie_id=%s", (movie_id,))
+    for (sid,) in cur.fetchall():
+        if sid not in keep_ids:
+            cur.execute("DELETE FROM screening WHERE id=%s", (sid,))
+
+    for p in parsed:
+        _db_conflicts(cur, movie_id, p["id"], p["room_id"], p["day"], p["start"], p["end"])
+        base = datetime.combine(p["day"], datetime.min.time()) + timedelta(minutes=DAY_OPEN_MIN)
+        start_dt = base + timedelta(minutes=p["start"])
+        end_dt = base + timedelta(minutes=p["end"])
+        if p["id"]:
+            # 更新：座位图属于原影厅，不允许换厅（想换就删了重排）
+            cur.execute("SELECT room_id FROM screening WHERE id=%s AND movie_id=%s",
+                        (p["id"], movie_id))
+            row = cur.fetchone()
+            if not row:
+                raise ValueError("要修改的场次不存在")
+            if row[0] != p["room_id"]:
+                raise ValueError("已保存的场次不能更换影厅，请删除后重新排片")
+            cur.execute("UPDATE screening SET start_time=%s, end_time=%s WHERE id=%s",
+                        (start_dt, end_dt, p["id"]))
+            # 预约表冗余了 show_time，场次改时间要跟着改
+            cur.execute("UPDATE reservation SET show_time=%s WHERE screening_id=%s",
+                        (start_dt, p["id"]))
+        else:
+            # 新增：场次 + 按影厅座位总数生成座位图（选座购票才有的选）
+            cur.execute("SELECT seats_total FROM room WHERE id=%s", (p["room_id"],))
+            row = cur.fetchone()
+            if not row:
+                raise ValueError("场次影厅不存在")
+            cur.execute(
+                """INSERT INTO screening (movie_id, room_id, start_time, end_time, seats_total)
+                   VALUES (%s,%s,%s,%s,%s)""",
+                (movie_id, p["room_id"], start_dt, end_dt, row[0]))
+            scre_id = cur.lastrowid
+            cur.executemany(
+                "INSERT INTO seat (screening_id, row_no, col_no) VALUES (%s,%s,%s)",
+                [(scre_id, r, c) for (r, c) in _gen_seat_layout(row[0])])
+
+
 @app.post("/api/movies")
 @require_admin
 def movie_create():
-    """新增电影：校验必填项后 INSERT。release_date 允许为空（未定档）。"""
+    """
+    新增电影：片名/类型/片长/导演/海报/简介全部必填（海报是磁盘图片文件，
+    前端读成 dataURL 传上来，解码后存 LONGBLOB）；场次列表一并排片入库。
+    """
     body = request.get_json(silent=True) or {}
     title = (body.get("title") or "").strip()
     genre = (body.get("genre") or "").strip()
-    if not title or not genre:
-        return fail("片名和类型为必填项")
+    director = (body.get("director") or "").strip()
+    description = (body.get("description") or "").strip()
+    if not title or not genre or not director or not description:
+        return fail("片名/类型/导演/简介均为必填项")
     try:
-        price = round(float(body.get("price") or 0), 2)
-        duration = int(body.get("duration") or 120)
-        assert 0 <= price <= 999 and 30 <= duration <= 300
-    except (ValueError, AssertionError):
-        return fail("票价/片长格式不正确")
+        duration = int(body.get("duration"))
+        assert 30 <= duration <= 300
+    except (ValueError, TypeError, AssertionError):
+        return fail("片长格式不正确（30~300 分钟）")
+    poster = _decode_image(body.get("poster"))
+    if not poster:
+        return fail("请上传海报图片文件")
+    price = round(float(body.get("price") or 40), 2)   # 表单已不含票价，统一默认 40 元
 
-    release = body.get("release_date") or None  # 空字符串统一为 NULL
-    _, new_id = execute(
-        """INSERT INTO movie (title, genre, duration, release_date, price,
-             director, description, poster_color)
-           VALUES (%s,%s,%s,%s,%s,%s,%s,%s)""",
-        (title, genre, duration, release, price,
-         (body.get("director") or "").strip(), (body.get("description") or "").strip(),
-         body.get("poster_color") or "#312e81"))
+    def _create(cur):
+        cur.execute(
+            """INSERT INTO movie (title, genre, duration, price, director,
+                                  description, poster_color, poster)
+               VALUES (%s,%s,%s,%s,%s,%s,%s,%s)""",
+            (title, genre, duration, price, director, description,
+             body.get("poster_color") or "#312e81", poster))
+        movie_id = cur.lastrowid
+        _sync_screenings(cur, movie_id, body.get("screenings"))
+        return movie_id
+
+    try:
+        new_id = transaction(_create)
+    except (ValueError, RuntimeError) as e:
+        return fail(str(e))
     return ok({"id": new_id}, "新增成功")
 
 
 @app.put("/api/movies/<int:mid>")
 @require_admin
 def movie_update(mid):
-    """修改电影：UPDATE 指定字段，先确认电影存在。"""
+    """修改电影：基本信息 UPDATE + 场次列表整体同步（增/改/删），同一事务。"""
     if not query("SELECT id FROM movie WHERE id=%s", (mid,), one=True):
         return fail("电影不存在", 404)
     body = request.get_json(silent=True) or {}
+    title = (body.get("title") or "").strip()
+    genre = (body.get("genre") or "").strip()
+    director = (body.get("director") or "").strip()
+    description = (body.get("description") or "").strip()
+    if not title or not genre or not director or not description:
+        return fail("片名/类型/导演/简介均为必填项")
     try:
-        price = round(float(body.get("price") or 0), 2)
-        duration = int(body.get("duration") or 120)
-        assert 0 <= price <= 999 and 30 <= duration <= 300
-    except (ValueError, AssertionError):
-        return fail("票价/片长格式不正确")
-    execute(
-        """UPDATE movie SET title=%s, genre=%s, duration=%s, release_date=%s,
-             price=%s, director=%s, description=%s, poster_color=%s WHERE id=%s""",
-        ((body.get("title") or "").strip(), (body.get("genre") or "").strip(),
-         duration, body.get("release_date") or None, price,
-         (body.get("director") or "").strip(), (body.get("description") or "").strip(),
-         body.get("poster_color") or "#312e81", mid))
+        duration = int(body.get("duration"))
+        assert 30 <= duration <= 300
+    except (ValueError, TypeError, AssertionError):
+        return fail("片长格式不正确（30~300 分钟）")
+    # 海报不传 = 保留原图；传了新图才替换
+    poster = _decode_image(body.get("poster"))
+
+    def _update(cur):
+        if poster:
+            cur.execute("""UPDATE movie SET title=%s, genre=%s, duration=%s, price=%s,
+                           director=%s, description=%s, poster_color=%s, poster=%s
+                           WHERE id=%s""",
+                        (title, genre, duration, round(float(body.get("price") or 40), 2),
+                         director, description, body.get("poster_color") or "#312e81",
+                         poster, mid))
+        else:
+            cur.execute("""UPDATE movie SET title=%s, genre=%s, duration=%s, price=%s,
+                           director=%s, description=%s, poster_color=%s WHERE id=%s""",
+                        (title, genre, duration, round(float(body.get("price") or 40), 2),
+                         director, description, body.get("poster_color") or "#312e81", mid))
+        _sync_screenings(cur, mid, body.get("screenings"))
+
+    try:
+        transaction(_update)
+    except (ValueError, RuntimeError) as e:
+        return fail(str(e))
     return ok(message="修改成功")
 
 
@@ -441,6 +653,65 @@ def movie_delete(mid):
     if not affected:
         return fail("电影不存在", 404)
     return ok(message="删除成功（关联的预约与评分已级联删除）")
+
+
+# -------- 管理员：排片辅助查询（新增/修改场次弹窗用） --------
+@app.get("/api/movies/<int:mid>/screenings")
+@require_admin
+def admin_movie_screenings(mid):
+    """某电影的全部场次（含已开演的），编辑电影弹窗里的场次列表用。"""
+    rows = query(
+        """SELECT s.id, s.room_id, s.start_time, s.end_time,
+                  c.id AS cinema_id, c.name AS cinema_name, rm.name AS room_name
+           FROM screening s
+           JOIN room rm ON rm.id = s.room_id
+           JOIN cinema c ON c.id = rm.cinema_id
+           WHERE s.movie_id = %s ORDER BY s.start_time""", (mid,))
+    return ok([{
+        "id": r["id"], "room_id": r["room_id"],
+        "cinema_id": r["cinema_id"], "cinema_name": r["cinema_name"],
+        "room_name": r["room_name"],
+        "date": r["start_time"].strftime("%Y-%m-%d"),
+        "start": r["start_time"].strftime("%H:%M"),
+        "end": (r["end_time"] or r["start_time"]).strftime("%H:%M"),
+    } for r in rows])
+
+
+@app.get("/api/cinemas/<int:cid>/rooms")
+@require_admin
+def admin_cinema_rooms(cid):
+    """某影城的影厅列表（排片弹窗的影厅下拉框用）。"""
+    return ok(query("SELECT id, name, seats_total FROM room "
+                    "WHERE cinema_id=%s ORDER BY id", (cid,)))
+
+
+@app.get("/api/rooms/<int:rid>/screenings")
+@require_admin
+def admin_room_screenings(rid):
+    """
+    某影厅某一天的排片占用（时间轴灰色长条用）。
+    营业窗口 当日 08:00 ~ 次日 02:00，返回每场在窗口内的起止分钟数：
+      跨零点场次（如 23:30~01:00）的分钟数大于 960；前一天 spills 进来的场次起点裁到 0。
+    """
+    day = (request.args.get("date") or "").strip()
+    try:
+        d0 = datetime.strptime(day, "%Y-%m-%d")
+    except ValueError:
+        return fail("日期格式不正确")
+    lo = d0 + timedelta(hours=8)            # 当日 08:00
+    hi = d0 + timedelta(days=1, hours=2)    # 次日 02:00
+    rows = query(
+        """SELECT s.id, s.movie_id, m.title, s.start_time,
+                  COALESCE(s.end_time, s.start_time + INTERVAL m.duration MINUTE) AS end_time
+           FROM screening s JOIN movie m ON m.id = s.movie_id
+           WHERE s.room_id = %s AND s.start_time < %s
+             AND COALESCE(s.end_time, s.start_time + INTERVAL m.duration MINUTE) > %s""",
+        (rid, hi, lo))
+    return ok([{
+        "id": r["id"], "movie_id": r["movie_id"], "title": r["title"],
+        "start": int(max((r["start_time"] - lo).total_seconds() // 60, 0)),
+        "end": int(min((r["end_time"] - lo).total_seconds() // 60, DAY_WINDOW)),
+    } for r in rows])
 
 
 # ============================================================

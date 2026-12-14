@@ -95,8 +95,7 @@ CREATE TABLE IF NOT EXISTS `movie` (
     `title`        VARCHAR(100) NOT NULL            COMMENT '片名',
     `genre`        VARCHAR(50)  NOT NULL            COMMENT '类型：科幻/动作/喜剧等',
     `duration`     INT          NOT NULL DEFAULT 120 COMMENT '片长（分钟）',
-    `release_date` DATE                             COMMENT '上映日期',
-    `price`        DECIMAL(6,2) NOT NULL DEFAULT 0  COMMENT '票价（元）',
+    `price`        DECIMAL(6,2) NOT NULL DEFAULT 40 COMMENT '票价（元）',
     `director`     VARCHAR(50)  NOT NULL DEFAULT '' COMMENT '导演',
     `description`  TEXT                             COMMENT '剧情简介',
     `poster_color` VARCHAR(10)  NOT NULL DEFAULT '#666666' COMMENT '海报主题色（前端渲染用）',
@@ -139,6 +138,7 @@ CREATE TABLE IF NOT EXISTS `screening` (
     `movie_id`     INT      NOT NULL COMMENT '放映的电影',
     `room_id`      INT      NOT NULL COMMENT '放映的影厅',
     `start_time`   DATETIME NOT NULL COMMENT '开场时间',
+    `end_time`     DATETIME NULL     COMMENT '散场时间（NULL=按片长推算，管理员排片时精确指定）',
     `room_max`     INT      NOT NULL DEFAULT 0 COMMENT '房间最多人数（0=不限，按影厅座位数）',
     `seats_total`  INT      NOT NULL COMMENT '总座位数（取自影厅）',
     `seats_booked` INT      NOT NULL DEFAULT 0 COMMENT '已售座位数',
@@ -243,7 +243,6 @@ SELECT
     m.title,
     m.genre,
     m.duration,
-    m.release_date,
     m.price,
     m.director,
     m.description,
@@ -291,6 +290,23 @@ def init_db():
         cur.execute(_CREATE_RATING_SQL)
         cur.execute(_CREATE_SEAT_SQL)
         cur.execute(_CREATE_VIEW_SQL)
+
+        # ---- 旧库增量迁移（新库建表时已是新结构，语句报错直接忽略）----
+        # 1) 下线 movie.release_date：影片信息不再包含上映日期
+        try:
+            cur.execute("ALTER TABLE `movie` DROP COLUMN `release_date`")
+        except pymysql.err.OperationalError:
+            pass
+        # 2) 上线 screening.end_time：管理员排片时精确指定散场时间；
+        #    旧数据没有该列，加上后按"开场 + 片长"回填
+        try:
+            cur.execute("ALTER TABLE `screening` ADD COLUMN `end_time` DATETIME NULL "
+                        "COMMENT '散场时间' AFTER `start_time`")
+        except pymysql.err.OperationalError:
+            pass
+        cur.execute("""UPDATE screening s JOIN movie m ON m.id = s.movie_id
+                       SET s.end_time = s.start_time + INTERVAL m.duration MINUTE
+                       WHERE s.end_time IS NULL""")
     conn.close()
     print(f"[db] 数据库 {DB_NAME} 初始化完成（9 表 + 1 视图）")
 

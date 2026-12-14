@@ -10,7 +10,7 @@ import MovieCard from '../components/MovieCard'
 const SORTS = [
   { key: 'hot', label: '综合热度' },
   { key: 'score', label: '评分最高' },
-  { key: 'newest', label: '最近上映' },
+  { key: 'newest', label: '最新上架' },
   { key: 'price', label: '票价最低' },
 ]
 

@@ -19,7 +19,6 @@ export interface Movie {
   title: string
   genre: string          // 类型：科幻/动作/喜剧……
   duration: number       // 片长（分钟）
-  release_date: string   // 上映日期 "2023-01-22"
   price: number          // 票价（元）
   director: string
   description: string
@@ -128,4 +127,41 @@ export interface MovieListResp {
   page: number
   page_size: number
   items: Movie[]
+}
+
+/** 影城（排片弹窗的影城下拉框用） */
+export interface Cinema {
+  id: number
+  name: string
+  address: string
+  district: string
+  room_count: number
+}
+
+/** 影厅（管理员排片弹窗用） */
+export interface Room {
+  id: number
+  name: string
+  seats_total: number
+}
+
+/** 管理员视角的一条排片（影片管理弹窗里的场次列表项） */
+export interface AdminScreening {
+  id?: number            // 已入库的场次才有 id；新排的为空
+  room_id: number
+  cinema_id: number
+  cinema_name: string
+  room_name: string
+  date: string           // "YYYY-MM-DD"
+  start: string          // "HH:MM"
+  end: string            // "HH:MM"
+}
+
+/** 某影厅某天的已排场次（排片时间轴的灰色长条） */
+export interface OccupiedSlot {
+  id: number
+  movie_id: number
+  title: string
+  start: number          // 相对当日 08:00 的分钟数（跨零点 > 960）
+  end: number
 }

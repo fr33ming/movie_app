@@ -109,7 +109,6 @@ export default function MovieDetail() {
           <div className="flex flex-wrap gap-2.5">
             <span className="chip chip-gold">{movie.genre}</span>
             <span className="chip chip-blue">{movie.duration} 分钟</span>
-            <span className="chip chip-green">上映 {movie.release_date}</span>
             <span className="score-badge">★ {movie.avg_score.toFixed(1)} 分</span>
             <span className="chip chip-red">{movie.res_count} 人预约</span>
             {movie.hot_score !== undefined && <span className="chip chip-gold">热度 {movie.hot_score}</span>}
