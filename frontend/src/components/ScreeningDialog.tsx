@@ -1,14 +1,14 @@
 /**
  * ScreeningDialog.tsx —— 管理员排片小弹窗（新增/修改场次）
  * 上半部分：影城 / 影厅 / 日期 三个下拉框（没全选好之前时间轴不可选）；
- * 中间：两个时间框（HH:MM-HH:MM，与时间轴双向同步）；
+ * 中间：四个时间小框（时:分 - 时:分，冒号固定显示、用户不用输入，与时间轴双向同步）；
  * 下半部分：8:00 ~ 次日 2:00 的排片时间轴（一小时一刻度）：
- *   已排场次 = 深灰长条（两端写始末时间、中间写片名），条后 20 分钟清场段 = 浅灰面积，都不可选；
- *   空档 = 白色；鼠标悬停出现半小时一跳的长条预览（两端标始末时间），
- *   只在空档上出现/可点击，点击一下变成预选长条，两端出现 -5 -10 / +10 +5 平移按钮（时长不变）。
+ *   已排场次 = 深灰长条（条内写片名，始末时间写在长条上方），条后 20 分钟清场段 = 浅灰面积，都不可选；
+ *   空档 = 白色；鼠标悬停出现半小时一跳的长条预览（以鼠标为中点，上方标始末时间），
+ *   只在空档上出现/可点击，点击一下变成预选长条，上方出现 -10 -5 / +5 +10 平移按钮（时长不变）。
  * 时间冲突（含清场 20 分钟）时"确认场次"按钮不可点。
  */
-import { useEffect, useMemo, useState } from 'react'
+import { Fragment, useEffect, useMemo, useState } from 'react'
 import { api } from '../api'
 import type { Cinema, OccupiedSlot, Room } from '../types'
 
@@ -68,8 +68,11 @@ export default function ScreeningDialog({ initial, movieTitle, defaultSpan, loca
   const [selStart, setSelStart] = useState<number | null>(null)
   const [selEnd, setSelEnd] = useState<number | null>(null)
   const [hoverMin, setHoverMin] = useState<number | null>(null)  // 鼠标在时间轴上的位置（分钟）
-  const [startText, setStartText] = useState('')
-  const [endText, setEndText] = useState('')
+  // 时间四个小框：开始时/开始分/结束时/结束分（用户只填数字，冒号固定显示）
+  const [sh, setSh] = useState('')
+  const [sm, setSm] = useState('')
+  const [eh, setEh] = useState('')
+  const [em, setEm] = useState('')
 
   // 打开时用原信息预填（修改模式）
   useEffect(() => {
@@ -79,8 +82,9 @@ export default function ScreeningDialog({ initial, movieTitle, defaultSpan, loca
     setDate(initial.date)
     setSelStart(hmToMin(initial.start))
     setSelEnd(hmToMin(initial.end))
-    setStartText(initial.start)
-    setEndText(initial.end)
+    const [a, b] = initial.start.split(':')
+    const [c, d] = initial.end.split(':')
+    setSh(a ?? ''); setSm(b ?? ''); setEh(c ?? ''); setEm(d ?? '')
   }, [initial])
 
   // 影城列表（按拼音顺序）
@@ -127,11 +131,13 @@ export default function ScreeningDialog({ initial, movieTitle, defaultSpan, loca
   const bars: Bar[] = useMemo(() => {
     const db: Bar[] = occupied.filter(o => o.id !== initial?.id)
       .map(o => ({ key: `db${o.id}`, start: o.start, end: o.end, title: o.title }))
-    const local: Bar[] = localSlots.filter(s => !s.id)
+    // 只统计当前影厅、当前日期下的本地场次，别的影城/影厅/日期互不影响
+    const local: Bar[] = localSlots
+      .filter(s => !s.id && s.room_id === roomId && s.date === date)
       .map((s, i) => ({ key: `local${i}`, start: hmToMin(s.start)!, end: hmToMin(s.end)!, title: movieTitle }))
       .filter(b => b.start != null && b.end != null && b.end > b.start)
     return [...db, ...local]
-  }, [occupied, localSlots, initial, movieTitle])
+  }, [occupied, localSlots, initial, movieTitle, roomId, date])
 
   // 冲突：与任一灰条的时间区间（各自加 20 分钟清场）重叠
   const conflicts = (s: number, e: number) =>
@@ -158,17 +164,23 @@ export default function ScreeningDialog({ initial, movieTitle, defaultSpan, loca
   function applySelection(s: number, e: number) {
     setSelStart(s)
     setSelEnd(e)
-    setStartText(minToHm(s))
-    setEndText(minToHm(e))
+    const [a, b] = minToHm(s).split(':')
+    const [c, d] = minToHm(e).split(':')
+    setSh(a); setSm(b); setEh(c); setEm(d)
   }
 
-  // 时间框手输：两端都合法且 start < end 时反向同步到时间轴
-  function onTimeText(which: 'start' | 'end', text: string) {
-    if (which === 'start') setStartText(text)
-    else setEndText(text)
-    const s = hmToMin(which === 'start' ? text : startText)
-    const e = hmToMin(which === 'end' ? text : endText)
-    if (s != null && e != null && s < e && s >= 0 && e <= WINDOW) applySelection(s, e)
+  // 四个时间小框手输：只收数字，四项都齐全且合法、start < end 时反向同步到时间轴
+  function onPartChange(which: 'sh' | 'sm' | 'eh' | 'em', raw: string) {
+    const v = raw.replace(/\D/g, '').slice(0, 2)
+    const next = { sh, sm, eh, em, [which]: v }
+    setSh(next.sh); setSm(next.sm); setEh(next.eh); setEm(next.em)
+    if (next.sh === '' || next.sm === '' || next.eh === '' || next.em === '') return
+    const s = hmToMin(`${next.sh}:${next.sm.padStart(2, '0')}`)
+    const e = hmToMin(`${next.eh}:${next.em.padStart(2, '0')}`)
+    if (s != null && e != null && s >= 0 && e <= WINDOW && s < e) {
+      setSelStart(s)
+      setSelEnd(e)
+    }
   }
 
   // 微调按钮：整体平移（时长不变，始终对得上影片总时长）；
@@ -257,21 +269,27 @@ export default function ScreeningDialog({ initial, movieTitle, defaultSpan, loca
           </div>
         </div>
 
-        {/* 时间框：与时间轴双向同步 */}
-        <div className="mt-4 flex items-center gap-2.5 text-sm">
-          <span className="text-slate-400">时间</span>
-          <input className="w-20 text-center" placeholder="HH:MM" value={startText}
-            onChange={e => onTimeText('start', e.target.value)} />
-          <span className="text-slate-500">-</span>
-          <input className="w-20 text-center" placeholder="HH:MM" value={endText}
-            onChange={e => onTimeText('end', e.target.value)} />
-          <span className="muted">营业时间 8:00 ~ 次日 2:00 · 每场散场后清场 20 分钟</span>
+        {/* 时间框：时:分 - 时:分（四个小框，只填数字，冒号固定显示），与时间轴双向同步 */}
+        <div className="mt-4 flex items-center gap-1.5 text-sm">
+          <span className="mr-1 text-slate-400">时间</span>
+          <input className="w-11 px-1 text-center" inputMode="numeric" maxLength={2}
+            placeholder="时" value={sh} onChange={e => onPartChange('sh', e.target.value)} />
+          <span className="text-slate-500">:</span>
+          <input className="w-11 px-1 text-center" inputMode="numeric" maxLength={2}
+            placeholder="分" value={sm} onChange={e => onPartChange('sm', e.target.value)} />
+          <span className="mx-1 text-slate-500">-</span>
+          <input className="w-11 px-1 text-center" inputMode="numeric" maxLength={2}
+            placeholder="时" value={eh} onChange={e => onPartChange('eh', e.target.value)} />
+          <span className="text-slate-500">:</span>
+          <input className="w-11 px-1 text-center" inputMode="numeric" maxLength={2}
+            placeholder="分" value={em} onChange={e => onPartChange('em', e.target.value)} />
+          <span className="muted ml-2">营业时间 8:00 ~ 次日 2:00 · 每场散场后清场 20 分钟</span>
         </div>
 
         {/* 排片时间轴 */}
         <div className="mt-3 rounded-md border border-slate-800 bg-slate-950 p-3 select-none">
-          <div className="relative" style={{ height: STRIP_H + 58 }}>
-            {/* 顶部标签区：预览/预选的始末时间 + 平移按钮 */}
+          <div className="relative" style={{ height: STRIP_H + 72 }}>
+            {/* 顶部标签区：预览/预选的始末时间 + 平移按钮（顺序 -10 -5 / +5 +10） */}
             <div className="absolute inset-x-0 top-0" style={{ height: 24 }}>
               {previewVisible && previewStart != null && previewEnd != null && (
                 <>
@@ -286,27 +304,39 @@ export default function ScreeningDialog({ initial, movieTitle, defaultSpan, loca
                   <span className="absolute top-0 flex -translate-x-1/2 items-center gap-0.5 whitespace-nowrap"
                     style={{ left: pct(selStart) }}>
                     <button className="rounded bg-slate-700 px-1 text-[10px] hover:bg-slate-600"
-                      title="整体前移 5 分钟" onClick={() => shiftBar(-5)}>-5</button>
-                    <button className="rounded bg-slate-700 px-1 text-[10px] hover:bg-slate-600"
                       title="整体前移 10 分钟" onClick={() => shiftBar(-10)}>-10</button>
+                    <button className="rounded bg-slate-700 px-1 text-[10px] hover:bg-slate-600"
+                      title="整体前移 5 分钟" onClick={() => shiftBar(-5)}>-5</button>
                     <span className="ml-0.5 text-[10px] font-bold text-amber-500">{minToHm(selStart)}</span>
                   </span>
                   <span className="absolute top-0 flex -translate-x-1/2 items-center gap-0.5 whitespace-nowrap"
                     style={{ left: pct(selEnd) }}>
                     <span className="mr-0.5 text-[10px] font-bold text-amber-500">{minToHm(selEnd)}</span>
                     <button className="rounded bg-slate-700 px-1 text-[10px] hover:bg-slate-600"
-                      title="整体后移 10 分钟" onClick={() => shiftBar(10)}>+10</button>
-                    <button className="rounded bg-slate-700 px-1 text-[10px] hover:bg-slate-600"
                       title="整体后移 5 分钟" onClick={() => shiftBar(5)}>+5</button>
+                    <button className="rounded bg-slate-700 px-1 text-[10px] hover:bg-slate-600"
+                      title="整体后移 10 分钟" onClick={() => shiftBar(10)}>+10</button>
                   </span>
                 </>
               )}
             </div>
 
-            {/* 轴体：白色空档 + 已排场次（含两端时间） + 清场灰色面积 + 预览/预选 */}
+            {/* 已排场次两端时间：显示在长条上方（不放进长条内） */}
+            <div className="absolute inset-x-0" style={{ top: 24, height: 16 }}>
+              {bars.map(b => (
+                <Fragment key={b.key}>
+                  <span className="absolute top-0 text-[9px] leading-none whitespace-nowrap text-slate-400"
+                    style={{ left: pct(b.start) }}>{minToHm(b.start)}</span>
+                  <span className="absolute top-0 -translate-x-full text-[9px] leading-none whitespace-nowrap text-slate-400"
+                    style={{ left: pct(b.end) }}>{minToHm(b.end)}</span>
+                </Fragment>
+              ))}
+            </div>
+
+            {/* 轴体：白色空档 + 已排场次 + 清场灰色面积 + 预览/预选 */}
             <div className={`absolute inset-x-0 overflow-hidden rounded bg-slate-300 ${
               timelineReady ? 'cursor-pointer' : 'cursor-not-allowed opacity-50'}`}
-              style={{ top: 24, height: STRIP_H }}
+              style={{ top: 40, height: STRIP_H }}
               onMouseMove={onStripHover}
               onMouseLeave={() => setHoverMin(null)}
               onClick={onStripClick}>
@@ -317,11 +347,9 @@ export default function ScreeningDialog({ initial, movieTitle, defaultSpan, loca
               ))}
               {bars.map(b => (
                 <div key={b.key}
-                  className="absolute top-0 flex items-center gap-1 overflow-hidden rounded-sm bg-slate-600 px-1"
+                  className="absolute top-0 flex items-center overflow-hidden rounded-sm bg-slate-600 px-1"
                   style={{ left: pct(b.start), width: pct(b.end - b.start), height: '100%' }}>
-                  <span className="shrink-0 text-[9px] leading-none text-slate-300">{minToHm(b.start)}</span>
-                  <span className="min-w-0 flex-1 truncate text-center text-[10px] text-slate-100">{b.title}</span>
-                  <span className="shrink-0 text-[9px] leading-none text-slate-300">{minToHm(b.end)}</span>
+                  <span className="w-full truncate text-center text-[10px] text-slate-100">{b.title}</span>
                 </div>
               ))}
               {previewVisible && previewStart != null && previewEnd != null && (
@@ -335,7 +363,7 @@ export default function ScreeningDialog({ initial, movieTitle, defaultSpan, loca
             </div>
 
             {/* 整点刻度 */}
-            <div className="absolute inset-x-0" style={{ top: 24 + STRIP_H + 2, height: 30 }}>
+            <div className="absolute inset-x-0" style={{ top: 40 + STRIP_H + 2, height: 30 }}>
               {Array.from({ length: WINDOW / 60 + 1 }, (_, i) => {
                 const h = (8 + i) % 24
                 const label = i === 0 ? '8点' : i >= 16 ? `次日${h}点` : `${h}`

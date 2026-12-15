@@ -17,6 +17,10 @@
     @apply border-amber-500;
   }
 
+  input:disabled, select:disabled, textarea:disabled {
+    @apply cursor-not-allowed opacity-50;
+  }
+
   input[type="range"] {
     @apply h-1.5 w-full cursor-pointer appearance-none rounded-full bg-slate-700 border-none p-0;
   }
